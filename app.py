@@ -43,8 +43,12 @@ def run_script(args, label):
     return r
 
 
-@st.cache_data
 def load_log():
+    return _load_log(LOG.stat().st_mtime if LOG.exists() else 0)
+
+
+@st.cache_data
+def _load_log(_mtime):  # cache refreshes whenever the file changes
     if not LOG.exists():
         return pd.DataFrame()
     d = pd.read_csv(LOG, dtype={"GAME_ID": str})
@@ -52,28 +56,93 @@ def load_log():
     return d
 
 
-@st.cache_data
 def load_dists(day):
     p = ROOT / "data" / "dists" / f"{day}.parquet"
     return pd.read_parquet(p) if p.exists() else pd.DataFrame()
 
 
-st.title("NBA props model")
-st.caption("Research tool. In two seasons of backtests the closing market was more accurate than this model, "
-           "and following its leans lost money after the books' margin. Treat disagreements as questions, not picks.")
+st.title("🏀 NBA props model")
 
 s = status()
-c1, c2, c3, c4 = st.columns(4)
-c1.metric("Last forecast (ET)", s.get("last_run_et", "never"))
-c2.metric("Last automatic check (ET)", s.get("last_check_et", "never"))
-c3.metric("Odds API credits left", s.get("credits_remaining", "?"))
-c4.metric("Box scores refreshed", s.get("gamelogs_refreshed", "not yet"))
+st.caption(f"Last forecast {s.get('last_run_et', 'never')} ET · updates automatically about an hour before each game · "
+           f"{s.get('credits_remaining', '?')} odds credits left")
 
-tab_tonight, tab_record, tab_auto = st.tabs(["Tonight", "Track record", "Automation"])
+BOOKS = {"draftkings": "DraftKings", "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars",
+         "betrivers": "BetRivers", "bovada": "Bovada", "betonlineag": "BetOnline", "espnbet": "ESPN BET",
+         "fanatics": "Fanatics", "ballybet": "Bally Bet", "hardrockbet": "Hard Rock Bet", "fliff": "Fliff"}
+WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists"}
+
+
+def payout(odds, stake=10):
+    """What a $10 bet wins (profit) at American odds."""
+    if pd.isna(odds):
+        return None
+    return stake * odds / 100 if odds > 0 else stake * 100 / -odds
+
+
+def odds_text(odds, book):
+    if pd.isna(odds):
+        return "—"
+    return f"**{int(odds):+d}** at {BOOKS.get(book, book)} (bet $10, win ${payout(odds):.2f})"
+
+
+today = datetime.now(ET).strftime("%Y-%m-%d")
+_log = load_log()
+_day = _log[_log.generated_at_et.str.startswith(today)] if not _log.empty else _log
+latest_today = (_day.sort_values("generated_at_et").drop_duplicates(["GAME_ID", "PLAYER", "STAT"], keep="last")
+                if not _day.empty else _day)
+
+tab_simple, tab_tonight, tab_record, tab_auto, tab_how = st.tabs(
+    ["Simple view", "Full table", "Track record", "Automation", "How to read this"])
+
+# ------------------------------------------------------------------ simple view
+with tab_simple:
+    st.warning("**This is not a picks service.** In two seasons of testing, when this model disagreed with the "
+               "sportsbooks, the model's side won about **51.5%** of the time. You need about 52.4% just to break "
+               "even at normal odds. Bigger disagreements were **not** more accurate. Use this to understand props "
+               "and compare prices, not to decide bets.")
+    v = latest_today[latest_today.line.notna()] if not latest_today.empty else latest_today
+    if v.empty:
+        st.info("No props with sportsbook lines yet today. They appear about an hour before each game.")
+    else:
+        games = sorted(v.MATCHUP.map(lambda m: m.replace(" vs. ", " @ ") if " @ " in m else
+                                     " @ ".join(reversed(m.split(" vs. ")))).unique())
+        c1, c2, c3 = st.columns([2, 2, 2])
+        game = c1.selectbox("Game", ["All games"] + games)
+        stat = c2.selectbox("Stat", ["All", "Points", "Rebounds", "Assists"])
+        player = c3.text_input("Search a player", placeholder="e.g. Maxey")
+        if game != "All games":
+            a, h = game.split(" @ ")
+            v = v[v.MATCHUP.isin([f"{a} @ {h}", f"{h} vs. {a}"])]
+        if stat != "All":
+            v = v[v.STAT == {"Points": "PTS", "Rebounds": "REB", "Assists": "AST"}[stat]]
+        if player:
+            v = v[v.PLAYER.str.contains(player, case=False)]
+        v = v.assign(absgap=v.gap.abs()).sort_values("absgap", ascending=False)
+        st.caption(f"{len(v)} props, biggest disagreements first.")
+        for r in v.head(40).itertuples():
+            lean = "OVER" if r.gap > 0 else "UNDER"
+            agree = r.absgap < 0.03
+            with st.container(border=True):
+                left, right = st.columns([3, 2])
+                left.markdown(f"### {r.PLAYER} — {r.line:g} {WORD[r.STAT]}")
+                left.caption(f"{r.MATCHUP} · tips {r.TIP_ET} ET" + (f" · injury report: {r.STATUS}"
+                                                                      if r.STATUS not in ("Not listed", "No report") else ""))
+                left.markdown(f"The model expects about **{r.median:g} {WORD[r.STAT]}** "
+                              f"(usually somewhere between {int(r.p10)} and {int(r.p90)}), "
+                              f"in about {r.proj_min:.0f} minutes.")
+                left.markdown(f"Chance he goes **over {r.line:g}**: model **{r.model_p_over:.0%}**, "
+                              f"sportsbooks **{r.market_p_over:.0%}**.")
+                if agree:
+                    right.success("Model and sportsbooks basically agree.")
+                else:
+                    right.info(f"Model leans **{lean}** ({r.absgap * 100:.0f} percentage points away from the books). "
+                               "Remember: in testing, leans like this won about half the time.")
+                right.markdown(f"Best over price: {odds_text(r.best_over, r.best_over_book)}  \n"
+                               f"Best under price: {odds_text(r.best_under, r.best_under_book)}")
 
 # ------------------------------------------------------------------ tonight
 with tab_tonight:
-    today = datetime.now(ET).strftime("%Y-%m-%d")
     b1, b2, _ = st.columns([1, 1, 3])
     if b1.button("Run model now (with lines)", help="Uses about 3 API credits per game that hasn't tipped"):
         run_script(["injury_reports.py", "today"], "Saving injury reports")
@@ -195,3 +264,40 @@ with tab_auto:
     if AUTO_LOG.exists():
         st.subheader("Recent activity")
         st.code("".join(AUTO_LOG.read_text().splitlines(keepends=True)[-40:]) or "(empty)")
+
+# ------------------------------------------------------------------ how to read this
+with tab_how:
+    st.markdown("""
+### What a prop is
+A sportsbook posts a number, like **Tyrese Maxey 26.5 points**. You can bet he scores **over** (27 or more)
+or **under** (26 or fewer). The .5 means there's no tie.
+
+### What the odds mean
+- **−110** means you bet $110 to win $100 (or $10 to win $9.09). The minus side is the favorite.
+- **+120** means you bet $100 to win $120 (or $10 to win $12).
+- Odds have the sportsbook's cut built in. On these props it averages about **7%**, which is why you need to win
+  more than half your bets just to break even.
+
+### What the model does
+It looks at each player's recent minutes, how productive he's been per minute, the opponent, pace, rest, and who's
+injured on the official injury report, then simulates the game thousands of times. That gives a range of likely
+outcomes and a chance of going over the line.
+
+### What "the sportsbooks think" means
+We take the over and under prices from every book, remove their cut, and average them. That's the betting
+market's best guess, and it's usually very good.
+
+### How good is the model?
+Honestly: not good enough to beat the books. Over two seasons and about 120,000 props:
+- The sportsbooks' numbers were more accurate than the model's.
+- When they disagreed, the model's side won about **51.5%** of the time, short of the ~52.4% needed to break even.
+- Bigger disagreements were not more accurate.
+
+### The one thing that does help
+**Shopping for the best price.** Different books post slightly different odds on the same prop. Always taking the
+best one cut the average loss from about 7% to about 1% in testing. That's why each card shows the best price.
+
+### Keep it responsible
+Sports betting isn't legal in California. If you're somewhere it is, only bet money you're fine losing.
+Free, confidential help: **1-800-GAMBLER**.
+""")

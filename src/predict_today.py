@@ -31,6 +31,8 @@ from pull_odds import api_key
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 ROOT = Path(__file__).resolve().parents[1]
 ET = ZoneInfo("America/New_York")
+
+
 def current_season(d=None) -> str:
     d = d or datetime.now(ET)
     y = d.year if d.month >= 8 else d.year - 1
@@ -45,7 +47,7 @@ ODDS = "https://api.the-odds-api.com/v4/sports/basketball_nba"
 ALL_MARKETS = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST"}
 LOG_COLS = ["generated_at_et", "GAME_ID", "TIP_ET", "MATCHUP", "PLAYER", "STATUS", "STAT", "proj_min", "mean",
             "p10", "median", "p90", "line", "model_p_over", "market_p_over", "gap", "lean",
-            "best_over", "best_under", "books"]
+            "best_over", "best_under", "books", "best_over_book", "best_under_book"]
 
 
 def markets() -> dict:
@@ -131,9 +133,14 @@ def market_lines(games: pd.DataFrame) -> pd.DataFrame:
     modal = two.groupby(["GAME_ID", "STAT", "NAME"]).line.agg(lambda s: s.value_counts().index[0]).rename("mkt_line")
     two = two.join(modal, on=["GAME_ID", "STAT", "NAME"])
     at = two[two.line == two.mkt_line]
-    return at.groupby(["GAME_ID", "STAT", "NAME"]).agg(
+    keys = ["GAME_ID", "STAT", "NAME"]
+    out = at.groupby(keys).agg(
         line=("line", "first"), market_p_over=("p_fair", "mean"), best_over=("Over", "max"),
         best_under=("Under", "max"), books=("book", "nunique")).reset_index()
+    # which book offers each best price
+    bo = at.loc[at.groupby(keys).Over.idxmax(), keys + ["book"]].rename(columns={"book": "best_over_book"})
+    bu = at.loc[at.groupby(keys).Under.idxmax(), keys + ["book"]].rename(columns={"book": "best_under_book"})
+    return out.merge(bo, on=keys).merge(bu, on=keys)
 
 
 def already_logged(day: str) -> set:
@@ -203,6 +210,9 @@ def run(no_odds: bool = False, within: int | None = None, skip_done: bool = Fals
     proj.insert(0, "generated_at_et", now.strftime("%Y-%m-%d %H:%M"))
     proj = proj.reindex(columns=LOG_COLS)  # fixed columns so every append lines up
     LOG.parent.mkdir(exist_ok=True)
+    if LOG.exists() and pd.read_csv(LOG, nrows=0).columns.tolist() != LOG_COLS:
+        # columns changed since the log was started: rewrite it once with the new header
+        pd.read_csv(LOG, dtype={"GAME_ID": str}).reindex(columns=LOG_COLS).to_csv(LOG, index=False)
     proj.to_csv(LOG, mode="a", header=not LOG.exists(), index=False)
     save_status(last_run_et=now.strftime("%Y-%m-%d %H:%M"), last_run_games=len(games))
     if quiet:

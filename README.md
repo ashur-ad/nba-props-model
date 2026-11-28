@@ -4,6 +4,13 @@ Forecasts a full probability distribution for a player's points, rebounds and as
 
 **Read the write-up first: [WRITEUP.md](WRITEUP.md).**
 
+![Tests](https://github.com/ashur-ad/nba-props-model/actions/workflows/tests.yml/badge.svg)
+
+<p align="center">
+  <img src="reports/market_calibration.png" width="900" alt="Calibration of model vs. de-vigged closing market"><br>
+  <em>Model vs. the closing market: the market (gray) tracks the diagonal; the model's strong disagreements mostly don't pan out.</em>
+</p>
+
 ## Headline results
 
 | Comparison | Result |
@@ -45,6 +52,9 @@ tests/                   leakage and math checks
 
 ## Use it day to day
 
+<p align="center"><img src="docs/app_simple_view.jpg" width="800" alt="Dashboard simple view"></p>
+
+
 - **Dashboard:** double-click `Open Props App.command` (or run `.venv/bin/streamlit run app.py`). It shows tonight's props, model vs. market, each player's projected distribution, and a running track record.
 - **Automatic runs:** `./install_schedule.sh` turns on a macOS background job. Every 30 minutes it checks for games tipping in the next 75 minutes; for each one it saves the latest injury report, runs the model, pulls that game's lines and logs the forecast to `forecasts/forecast_log.csv`. Each morning it refreshes box scores and grades past forecasts (`forecasts/settled.csv`). `./install_schedule.sh off` turns it off. The Mac has to be awake.
 - **API credits:** about 3 per game. Put `ODDS_MARKETS=player_points` in `.env` to use 1 per game, which fits the free tier.
@@ -57,3 +67,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 ```
 
 Box scores and injury reports are free. Prop lines need an Odds API key in `.env` (`ODDS_API_KEY=...`) and about 83K credits. Raw data isn't committed because of the data provider's terms.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
