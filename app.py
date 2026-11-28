@@ -26,6 +26,13 @@ STAT_NAME = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists"}
 
 st.set_page_config(page_title="NBA props model", page_icon="🏀", layout="wide")
 
+# Public demo mode: no local forecast log (e.g. Streamlit Cloud) or NBA_PROPS_DEMO=1
+import os  # noqa: E402
+if os.environ.get("NBA_PROPS_DEMO") == "1" or not LOG.exists():
+    import demo_page  # noqa: E402
+    demo_page.render()
+    st.stop()
+
 
 def status():
     return json.loads(STATUS.read_text()) if STATUS.exists() else {}
