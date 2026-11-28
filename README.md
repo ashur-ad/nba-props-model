@@ -43,6 +43,12 @@ src/open_test.py         10 AM line-move and closing-line-value test
 tests/                   leakage and math checks
 ```
 
+## Use it day to day
+
+- **Dashboard:** double-click `Open Props App.command` (or run `.venv/bin/streamlit run app.py`). It shows tonight's props, model vs. market, each player's projected distribution, and a running track record.
+- **Automatic runs:** `./install_schedule.sh` turns on a macOS background job. Every 30 minutes it checks for games tipping in the next 75 minutes; for each one it saves the latest injury report, runs the model, pulls that game's lines and logs the forecast to `forecasts/forecast_log.csv`. Each morning it refreshes box scores and grades past forecasts (`forecasts/settled.csv`). `./install_schedule.sh off` turns it off. The Mac has to be awake.
+- **API credits:** about 3 per game. Put `ODDS_MARKETS=player_points` in `.env` to use 1 per game, which fits the free tier.
+
 ## Run it
 
 ```bash

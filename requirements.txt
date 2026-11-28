@@ -8,3 +8,4 @@ requests==2.34.2
 pdfplumber==0.11.11
 matplotlib==3.11.2
 pytest==8.4.2
+streamlit==1.67.0

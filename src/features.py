@@ -26,9 +26,12 @@ IR_PATH = ROOT / "data" / "injury_reports" / "injury_reports.parquet"
 STATS = ["PTS", "REB", "AST"]
 
 
-def load_logs():
+def load_logs(extra=None):
+    """extra: optional (player_rows, team_rows) for games not played yet (stats left empty)."""
     p = pd.concat([pd.read_parquet(f) for f in sorted(RAW.glob("player_logs_*.parquet"))])
     t = pd.concat([pd.read_parquet(f) for f in sorted(RAW.glob("team_logs_*.parquet"))])
+    if extra is not None:
+        p, t = pd.concat([p, extra[0]], ignore_index=True), pd.concat([t, extra[1]], ignore_index=True)
     for df in (p, t):
         df["GAME_DATE"] = pd.to_datetime(df["GAME_DATE"])
     p["MIN"] = pd.to_numeric(p["MIN"], errors="coerce").fillna(0.0)
@@ -234,8 +237,8 @@ def injury_status(df: pd.DataFrame, logs: pd.DataFrame, cutoff: str = "tip") -> 
     return df.drop(columns=["KEY", "CurrentStatus"])
 
 
-def build(cutoff: str = "tip") -> pd.DataFrame:
-    p, t = load_logs()
+def build(cutoff: str = "tip", extra=None) -> pd.DataFrame:
+    p, t = load_logs(extra)
     tg = team_games(t)
     df = add_dnp_rows(p, tg)
     df = df.drop(columns=["GAME_DATE", "SEASON"], errors="ignore").merge(tg, on=["GAME_ID", "TEAM_ID"], how="inner")
