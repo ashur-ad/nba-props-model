@@ -156,6 +156,48 @@ with tab_simple:
         b["started"] = b.tip <= now
         lined = b[b.line.notna()]
 
+        # ---- check a bet: any player, any line
+        with st.container(border=True):
+            st.subheader("Check a bet")
+            pool = b[~b.started] if (~b.started).any() else b
+            k1, k2, k3, k4 = st.columns([3, 2, 2, 2])
+            who = k1.selectbox("Player", sorted(pool.PLAYER.unique()), index=None, placeholder="Type a name")
+            what = k2.selectbox("Stat", ["Points", "Rebounds", "Assists"])
+            code = {"Points": "PTS", "Rebounds": "REB", "Assists": "AST"}[what]
+            side = k3.segmented_control("Side", ["Over", "Under"], default="Over")
+            row = pool[(pool.PLAYER == who) & (pool.STAT == code)] if who else pool.iloc[0:0]
+            book_line = row.line.iloc[0] if not row.empty and pd.notna(row.line.iloc[0]) else None
+            default = book_line if book_line is not None else (float(np.floor(row["median"].iloc[0])) + 0.5
+                                                              if not row.empty else 10.5)
+            line = k4.number_input("Line", 0.5, 79.5, float(default), 1.0, format="%.1f",
+                                   key=f"line_{who}_{code}")
+            if who and not row.empty:
+                r = row.iloc[0]
+                dd = load_dists(today)
+                m = dd[(dd.PLAYER == who) & (dd.STAT == code)]
+                if m.empty:
+                    st.info("No simulated distribution saved for this player yet.")
+                else:
+                    pmf = np.asarray(m.iloc[-1].pmf)
+                    over = pmf[int(np.floor(line)) + 1:].sum()
+                    if float(line).is_integer():
+                        over = over / max(1 - pmf[int(line)], 1e-9)
+                    p = over if side == "Over" else 1 - over
+                    fair = (f"{-round(100 * p / (1 - p)):+d}" if p >= 0.5 else f"+{round(100 * (1 - p) / p)}") \
+                        if 0.01 < p < 0.99 else "–"
+                    a, bb, c = st.columns(3)
+                    a.metric(f"Model: chance it hits", f"{p:.0%}")
+                    if book_line is not None and line == book_line:
+                        mp = r.market_p_over if side == "Over" else 1 - r.market_p_over
+                        bb.metric("Sportsbooks' chance", f"{mp:.0%}", help="Average of all books, with their cut removed")
+                    else:
+                        bb.metric("Sportsbooks' chance", "–", help="Only shown at the books' own line"
+                                  + (f" ({book_line:g})" if book_line is not None else ": no line posted yet"))
+                    c.metric("Fair odds", fair, help="Odds with no sportsbook cut, if the model were right")
+                    st.caption(f"{r.game} · {r.tip_label} · expects about {r['median']:g} {WORD[code]} "
+                               f"({int(r.p10)}–{int(r.p90)}) in {r.proj_min:.0f} min"
+                               + (f" · books' line {book_line:g}" if book_line is not None else " · no book line yet"))
+
         upcoming = b[~b.started].sort_values("tip").drop_duplicates("game")
         labels = {f"{g.game} · {g.tip_label}": g.game for g in upcoming.itertuples()}
         game = st.pills("Game", ["All upcoming", *labels], default="All upcoming")
