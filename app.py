@@ -115,61 +115,104 @@ tab_simple, tab_tonight, tab_record, tab_auto, tab_how = st.tabs(
     ["Simple view", "Full table", "Track record", "Automation", "How to read this"])
 
 # ------------------------------------------------------------------ simple view
+PT = ZoneInfo("America/Los_Angeles")
+
+
+def away_home(m):
+    return m if " @ " in m else " @ ".join(reversed(m.split(" vs. ")))
+
+
+def tip_pt(hhmm):
+    t = datetime.strptime(f"{today} {hhmm}", "%Y-%m-%d %H:%M").replace(tzinfo=ET)
+    return t, t.astimezone(PT).strftime("%-I:%M %p PT")
+
+
+def pick_card(r):
+    side = "OVER" if r.gap > 0 else "UNDER"
+    price, book = (r.best_over, r.best_over_book) if side == "OVER" else (r.best_under, r.best_under_book)
+    with st.container(border=True):
+        st.markdown(f"**{r.PLAYER}**  \n:gray[{r.game} · {r.tip_label}]")
+        st.markdown(f"{':green-badge[OVER]' if side == 'OVER' else ':orange-badge[UNDER]'} "
+                    f"**{r.line:g} {WORD[r.STAT]}**")
+        mp = r.model_p_over if side == "OVER" else 1 - r.model_p_over
+        bp = r.market_p_over if side == "OVER" else 1 - r.market_p_over
+        st.markdown(f"Model **{mp:.0%}** · books {bp:.0%}  \n"
+                    f":gray[Expects about {r.median:g} ({int(r.p10)}–{int(r.p90)})]")
+        if pd.notna(price):
+            st.caption(f"Best price {int(price):+d} at {BOOKS.get(book, book)} · $10 wins ${payout(price):.2f}")
+
+
 with tab_simple:
-    st.warning("**This is not a picks service.** In two seasons of testing, when this model disagreed with the "
-               "sportsbooks, the model's side won about **51.5%** of the time. You need about 52.4% just to break "
-               "even at normal odds. Bigger disagreements were **not** more accurate. Use this to understand props "
-               "and compare prices, not to decide bets.")
-    v = latest_today[latest_today.line.notna()] if not latest_today.empty else latest_today
-    # games with only an early look so far (lines get added about an hour before tip)
-    early = latest_today[~latest_today.GAME_ID.isin(v.GAME_ID)] if not latest_today.empty else latest_today
-    if not early.empty:
-        with st.expander(f"Early look: {early.GAME_ID.nunique()} more game(s) later today, sportsbook lines "
-                         "added about an hour before each tip", expanded=v.empty):
-            for gid, g in early.sort_values("TIP_ET").groupby("GAME_ID", sort=False):
-                top = g[g.STAT == "PTS"].sort_values("median", ascending=False).head(6)
-                name = next((m for m in g.MATCHUP.unique() if " @ " in m), g.MATCHUP.iloc[0])
-                st.markdown(f"**{name}** · tips {g.TIP_ET.iloc[0]} ET  \n" + "  \n".join(
-                    f"{r.PLAYER}: about {r.median:g} pts ({int(r.p10)}–{int(r.p90)}), "
-                    f"{r.proj_min:.0f} min" for r in top.itertuples()))
-    if v.empty:
-        st.info("No props with sportsbook lines yet today. They appear about an hour before each game.")
+    st.caption("Not a picks service: when the model disagreed with the books in testing, it was right about 51.5% "
+               "of the time, and you need about 52.4% to break even. Details in *How to read this*.")
+    if latest_today.empty:
+        st.info("Nothing for today yet. The early look at the whole slate runs each morning around 6 AM ET.")
     else:
-        games = sorted(v.MATCHUP.map(lambda m: m.replace(" vs. ", " @ ") if " @ " in m else
-                                     " @ ".join(reversed(m.split(" vs. ")))).unique())
-        c1, c2, c3 = st.columns([2, 2, 2])
-        game = c1.selectbox("Game", ["All games"] + games)
-        stat = c2.selectbox("Stat", ["All", "Points", "Rebounds", "Assists"])
-        player = c3.text_input("Search a player", placeholder="e.g. Maxey")
-        if game != "All games":
-            a, h = game.split(" @ ")
-            v = v[v.MATCHUP.isin([f"{a} @ {h}", f"{h} vs. {a}"])]
-        if stat != "All":
+        now = datetime.now(ET)
+        b = latest_today.copy()
+        b["game"] = b.MATCHUP.map(away_home)
+        tips = b.TIP_ET.map(tip_pt)
+        b["tip"], b["tip_label"] = tips.str[0], tips.str[1]
+        b["started"] = b.tip <= now
+        lined = b[b.line.notna()]
+
+        upcoming = b[~b.started].sort_values("tip").drop_duplicates("game")
+        labels = {f"{g.game} · {g.tip_label}": g.game for g in upcoming.itertuples()}
+        game = st.pills("Game", ["All upcoming", *labels], default="All upcoming")
+        stat = st.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists"], default="All")
+        v = lined[~lined.started]
+        if game and game != "All upcoming":
+            v = lined[lined.game == labels[game]]
+        if stat and stat != "All":
             v = v[v.STAT == {"Points": "PTS", "Rebounds": "REB", "Assists": "AST"}[stat]]
-        if player:
-            v = v[v.PLAYER.str.contains(player, case=False)]
         v = v.assign(absgap=v.gap.abs()).sort_values("absgap", ascending=False)
-        st.caption(f"{len(v)} props, biggest disagreements first.")
-        for r in v.head(40).itertuples():
-            lean = "OVER" if r.gap > 0 else "UNDER"
-            agree = r.absgap < 0.03
-            with st.container(border=True):
-                left, right = st.columns([3, 2])
-                left.markdown(f"### {r.PLAYER} — {r.line:g} {WORD[r.STAT]}")
-                left.caption(f"{r.MATCHUP} · tips {r.TIP_ET} ET" + (f" · injury report: {r.STATUS}"
-                                                                      if r.STATUS not in ("Not listed", "No report") else ""))
-                left.markdown(f"The model expects about **{r.median:g} {WORD[r.STAT]}** "
-                              f"(usually somewhere between {int(r.p10)} and {int(r.p90)}), "
-                              f"in about {r.proj_min:.0f} minutes.")
-                left.markdown(f"Chance he goes **over {r.line:g}**: model **{r.model_p_over:.0%}**, "
-                              f"sportsbooks **{r.market_p_over:.0%}**.")
-                if agree:
-                    right.success("Model and sportsbooks basically agree.")
-                else:
-                    right.info(f"Model leans **{lean}** ({r.absgap * 100:.0f} percentage points away from the books). "
-                               "Remember: in testing, leans like this won about half the time.")
-                right.markdown(f"Best over price: {odds_text(r.best_over, r.best_over_book)}  \n"
-                               f"Best under price: {odds_text(r.best_under, r.best_under_book)}")
+
+        st.subheader("Biggest model-vs-books disagreements")
+        if v.empty:
+            nxt = upcoming[~upcoming.game.isin(lined.game)]
+            st.info("No lines yet for the games coming up. "
+                    + (f"Next game: **{nxt.game.iloc[0]}** at {nxt.tip_label.iloc[0]}; its lines come in "
+                       "about an hour before tip." if not nxt.empty else "That's it for today."))
+        else:
+            n = 9 if not st.toggle(f"Show all {len(v)}", False) else len(v)
+            cols = st.columns(3)
+            for i, r in enumerate(v.head(n).itertuples()):
+                with cols[i % 3]:
+                    pick_card(r)
+
+        early = upcoming[~upcoming.game.isin(lined.game)]
+        if not early.empty:
+            with st.expander(f"Later today: {len(early)} game(s) without lines yet"):
+                for g in early.itertuples():
+                    top = b[(b.game == g.game) & (b.STAT == "PTS")].sort_values("median", ascending=False).head(5)
+                    st.markdown(f"**{g.game}** · {g.tip_label}  \n" + "  \n".join(
+                        f"{r.PLAYER}: about {r.median:g} pts ({int(r.p10)}–{int(r.p90)})" for r in top.itertuples()))
+
+        if lined.started.any():
+            with st.expander("Games already started"):
+                s_ = lined[lined.started].assign(absgap=lambda d: d.gap.abs()).sort_values("absgap", ascending=False)
+                cols = st.columns(3)
+                for i, r in enumerate(s_.head(9).itertuples()):
+                    with cols[i % 3]:
+                        pick_card(r)
+
+    # how the biggest leans from the last graded day turned out
+    if SETTLED.exists():
+        d = pd.read_csv(SETTLED)
+        last = d.generated_at_et.str[:10].max()
+        y = d[d.generated_at_et.str.startswith(last)].assign(absgap=lambda x: x.gap.abs())
+        y = y.sort_values("absgap", ascending=False).head(10)
+        right = int(y.model_right.sum())
+        st.subheader(f"How the top 10 leans did on {datetime.strptime(last, '%Y-%m-%d'):%b %-d}: {right} of {len(y)} right")
+        rows = []
+        for r in y.itertuples():
+            side = "Over" if r.gap > 0 else "Under"
+            miss = abs(r.actual - r.line)
+            rows.append({"": "✅" if r.model_right else "❌", "Player": r.PLAYER,
+                         "Lean": f"{side} {r.line:g} {WORD[r.STAT]}", "Actual": int(r.actual),
+                         "Note": "" if r.model_right else ("just missed" if miss <= 1 else "")})
+        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
+        st.caption("One night is mostly luck. The long-run numbers are in the Track record tab.")
 
 # ------------------------------------------------------------------ tonight
 with tab_tonight:
