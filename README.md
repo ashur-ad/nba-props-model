@@ -2,7 +2,7 @@
 
 Forecasts a full probability distribution for a player's points, rebounds and assists, then tests those probabilities against 120,000 real sportsbook lines. It's a forecasting and market-efficiency study. No bets are placed.
 
-**Read the write-up first: [WRITEUP.md](WRITEUP.md).**
+**▶ [Try the live demo](https://nba-props-model.streamlit.app/)** (no setup) · **[Read the write-up](WRITEUP.md)**
 
 ![Tests](https://github.com/ashur-ad/nba-props-model/actions/workflows/tests.yml/badge.svg)
 

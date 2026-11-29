@@ -1,6 +1,6 @@
 # Can a public-data model beat NBA player prop lines?
 
-*Ashur Adamov · November 2026*
+*Ashur Adamov · November 2026 · [Live demo](https://nba-props-model.streamlit.app/)*
 
 ## The question
 
