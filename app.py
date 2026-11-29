@@ -70,6 +70,18 @@ def load_dists(day):
 
 st.title("🏀 NBA props model")
 
+
+@st.fragment(run_every="2m")
+def _watch_for_new_forecasts():
+    """Reload the page on its own when the background job writes new forecasts."""
+    m = LOG.stat().st_mtime if LOG.exists() else 0
+    if st.session_state.setdefault("_log_mtime", m) != m:
+        st.session_state["_log_mtime"] = m
+        st.rerun(scope="app")
+
+
+_watch_for_new_forecasts()
+
 s = status()
 st.caption(f"Last forecast {s.get('last_run_et', 'never')} ET · updates automatically about an hour before each game · "
            f"{s.get('credits_remaining', '?')} odds credits left")
@@ -109,6 +121,17 @@ with tab_simple:
                "even at normal odds. Bigger disagreements were **not** more accurate. Use this to understand props "
                "and compare prices, not to decide bets.")
     v = latest_today[latest_today.line.notna()] if not latest_today.empty else latest_today
+    # games with only an early look so far (lines get added about an hour before tip)
+    early = latest_today[~latest_today.GAME_ID.isin(v.GAME_ID)] if not latest_today.empty else latest_today
+    if not early.empty:
+        with st.expander(f"Early look: {early.GAME_ID.nunique()} more game(s) later today, sportsbook lines "
+                         "added about an hour before each tip", expanded=v.empty):
+            for gid, g in early.sort_values("TIP_ET").groupby("GAME_ID", sort=False):
+                top = g[g.STAT == "PTS"].sort_values("median", ascending=False).head(6)
+                name = next((m for m in g.MATCHUP.unique() if " @ " in m), g.MATCHUP.iloc[0])
+                st.markdown(f"**{name}** · tips {g.TIP_ET.iloc[0]} ET  \n" + "  \n".join(
+                    f"{r.PLAYER}: about {r.median:g} pts ({int(r.p10)}–{int(r.p90)}), "
+                    f"{r.proj_min:.0f} min" for r in top.itertuples()))
     if v.empty:
         st.info("No props with sportsbook lines yet today. They appear about an hour before each game.")
     else:

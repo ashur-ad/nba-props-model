@@ -2,7 +2,9 @@
 
 Each tick:
   1. Once a day (after 6 AM ET): refresh box scores, then grade yesterday's forecasts.
-  2. If any game tips off in the next 75 minutes and hasn't been forecast yet:
+  2. Once a day: an early look at every game on today's slate (projections only, no
+     odds credits), so the dashboard shows the whole day from the morning on.
+  3. If any game tips off in the next 75 minutes and hasn't been forecast yet:
      save the latest injury reports, then run the model and pull that game's lines.
 So each game is forecast once, roughly an hour before tip, using the freshest
 public information. Everything is logged to data/auto.log.
@@ -47,6 +49,14 @@ def tick():
             log("graded past forecasts")
         except FileNotFoundError:
             log("nothing to grade yet")
+
+    if status().get("preview_done") != today and now.hour >= 6:
+        import injury_reports
+        slots = [(h, m) for h in range(24) for m in (0, 15, 30, 45) if (h, m) <= (now.hour, now.minute)]
+        injury_reports.collect([now.date()], slots)
+        early = P.run(no_odds=True, skip_done=True, quiet=True)
+        P.save_status(preview_done=today)
+        log(f"early look at today's slate: {0 if early is None else early.GAME_ID.nunique()} game(s)")
 
     games = P.schedule(today)
     soon = games[(games.TIP > now) & (games.TIP <= now + P.pd.Timedelta(minutes=75))]
