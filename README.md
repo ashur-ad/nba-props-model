@@ -2,7 +2,7 @@
 
 Forecasts a full probability distribution for a player's points, rebounds and assists, then tests those probabilities against 120,000 real sportsbook lines. It's a forecasting and market-efficiency study. No bets are placed.
 
-**▶ [Try the live demo](https://nba-props-model.streamlit.app/)** (no setup) · **[Read the write-up](WRITEUP.md)**
+**▶ [Try the live demo](https://nba-props-model.streamlit.app/)** (no setup, shows the current day's projections) · **[Read the write-up](WRITEUP.md)**
 
 ![Tests](https://github.com/ashur-ad/nba-props-model/actions/workflows/tests.yml/badge.svg)
 
@@ -57,6 +57,7 @@ tests/                   leakage and math checks
 
 - **Dashboard:** double-click `Open Props App.command` (or run `.venv/bin/streamlit run app.py`). It shows tonight's props, model vs. market, each player's projected distribution, and a running track record.
 - **Automatic runs:** `./install_schedule.sh` turns on a macOS background job. Every 30 minutes it checks for games tipping in the next 75 minutes; for each one it saves the latest injury report, runs the model, pulls that game's lines and logs the forecast to `forecasts/forecast_log.csv`. Each morning it refreshes box scores and grades past forecasts (`forecasts/settled.csv`). `./install_schedule.sh off` turns it off. The Mac has to be awake.
+- **Public demo:** after each run, the model's projections (never the sportsbook odds) are pushed to the `demo-data` branch, which the live demo reads. A GitHub Action visits the demo every 6 hours so it doesn't fall asleep.
 - **API credits:** about 3 per game. Put `ODDS_MARKETS=player_points` in `.env` to use 1 per game, which fits the free tier.
 
 ## Run it

@@ -57,6 +57,7 @@ def tick():
         early = P.run(no_odds=True, skip_done=True, quiet=True)
         P.save_status(preview_done=today)
         log(f"early look at today's slate: {0 if early is None else early.GAME_ID.nunique()} game(s)")
+        publish_demo()
 
     games = P.schedule(today)
     soon = games[(games.TIP > now) & (games.TIP <= now + P.pd.Timedelta(minutes=75))]
@@ -70,6 +71,16 @@ def tick():
     proj = P.run(within=75, skip_done=True, quiet=True)
     n = 0 if proj is None else int(proj.line.notna().sum())
     log(f"forecast {len(soon)} game(s); {n} props had lines")
+    publish_demo()
+
+
+def publish_demo():
+    """Send the model's projections (never the odds) to the public demo. A failure here never stops forecasting."""
+    try:
+        import export_demo
+        log(export_demo.publish())
+    except Exception as exc:
+        log(f"demo publish failed: {exc!r}")
 
 
 if __name__ == "__main__":

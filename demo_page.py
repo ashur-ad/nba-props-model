@@ -5,6 +5,9 @@ sportsbook lines aren't included because the odds data can't be redistributed)
 plus the backtest results. Used automatically when the app finds no local
 forecast log, e.g. on Streamlit Community Cloud.
 """
+import json
+import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 import altair as alt
@@ -18,11 +21,24 @@ NAME = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists"}
 REPO = "https://github.com/ashur-ad/nba-props-model"
 
 
-@st.cache_data
+LIVE = "https://raw.githubusercontent.com/ashur-ad/nba-props-model/demo-data/"
+
+
+@st.cache_data(ttl=600)
 def load():
-    proj = pd.read_csv(ROOT / "demo" / "projections.csv", dtype={"GAME_ID": str})
-    dist = pd.read_parquet(ROOT / "demo" / "dists.parquet")
-    return proj, dist
+    """Today's projections from the demo-data branch (updated by the author's Mac through the day),
+    falling back to the snapshot bundled with the repo."""
+    try:
+        with urllib.request.urlopen(LIVE + "meta.json", timeout=10) as r:
+            meta = json.load(r)
+        proj = pd.read_csv(LIVE + "projections.csv", dtype={"GAME_ID": str})
+        dist = pd.read_parquet(LIVE + "dists.parquet")
+        return proj, dist, meta
+    except Exception:
+        proj = pd.read_csv(ROOT / "demo" / "projections.csv", dtype={"GAME_ID": str})
+        dist = pd.read_parquet(ROOT / "demo" / "dists.parquet")
+        return proj, dist, {"day": proj.generated_at_et.max()[:10], "updated_et": proj.generated_at_et.max(),
+                            "games": proj.GAME_ID.nunique()}
 
 
 def p_over(pmf, line):
@@ -35,14 +51,16 @@ def p_over(pmf, line):
 
 
 def render():
-    proj, dist = load()
+    proj, dist, meta = load()
+    when = datetime.strptime(meta["day"], "%Y-%m-%d").strftime("%b %-d, %Y")
     st.title("🏀 NBA player props model")
     st.markdown(
         f"A forecasting and market-efficiency study by **Ashur Adamov**. "
         f"[Code]({REPO}) · [Write-up]({REPO}/blob/main/WRITEUP.md)")
-    st.info("**This is a demo.** It shows a saved snapshot of the model's projections for three games on "
-            "Nov 28, 2026. The live version also pulls sportsbook lines, but those can't be shared publicly, "
-            "so here you can type in any line yourself and see the model's chance of the over.")
+    st.info(f"**This is a demo.** It shows the model's projections for {meta['games']} game(s) on {when} "
+            f"(last updated {meta['updated_et']} ET). The full version also pulls sportsbook lines, but those "
+            "can't be shared publicly, so here you can type in any line yourself and see the model's chance "
+            "of the over.")
 
     t1, t2, t3 = st.tabs(["Try the model", "Results vs. the market", "How it works"])
 
@@ -58,7 +76,7 @@ def render():
         player = c3.selectbox("Player", v.PLAYER.tolist())
 
         r = v[v.PLAYER == player].iloc[0]
-        pmf = np.asarray(dist[(dist.PLAYER == player) & (dist.STAT == code)].iloc[0].pmf)
+        pmf = np.asarray(dist[(dist.PLAYER == player) & (dist.STAT == code)].iloc[-1].pmf)
         st.subheader(f"{player}: {stat.lower()}")
         st.caption(f"{r.MATCHUP} · {r.proj_min:.0f} projected minutes"
                    + (f" · injury report: {r.STATUS}" if r.STATUS not in ("Not listed", "No report") else ""))

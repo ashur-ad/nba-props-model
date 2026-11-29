@@ -1,0 +1,19 @@
+name: Keep demo awake
+# Streamlit Community Cloud puts apps to sleep after a stretch with no visitors.
+# This opens the demo every 6 hours and presses the wake-up button if it's asleep.
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+
+jobs:
+  visit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright==1.49.1 && python -m playwright install --with-deps chromium
+      - run: python .github/scripts/wake_demo.py
