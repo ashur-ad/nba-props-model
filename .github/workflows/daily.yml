@@ -1,0 +1,52 @@
+name: Daily forecasts
+# Runs the model on GitHub's servers so it doesn't need a laptop to be on.
+# Every 30 minutes from 6 AM to 11:30 PM ET it does one tick of src/auto.py:
+# box scores and grading each morning, an early look at the whole slate, and a fresh
+# run with the latest injury report before each game. Results go to the public demo.
+# Its working data (box scores, injury reports, forecasts) lives on the cloud-data branch.
+on:
+  schedule:
+    - cron: "*/30 11-23,0-4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-forecasts
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CLOUD: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: .github/cloud-requirements.txt
+      - run: pip install -r .github/cloud-requirements.txt
+      - name: Restore saved data
+        run: |
+          git fetch --depth=1 origin cloud-data
+          git archive FETCH_HEAD | tar -x
+      - name: Run one tick
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python src/auto.py
+      - name: Save data
+        if: always()
+        run: |
+          export GIT_INDEX_FILE="$RUNNER_TEMP/state-index"
+          git add -f data/raw data/injury_reports/injury_reports.parquet data/status.json data/auto.log
+          git add -f data/dists forecasts 2>/dev/null || true
+          commit=$(git commit-tree "$(git write-tree)" -m "Cloud state $(date -u +%F' '%H:%M)")
+          git push -f -q origin "$commit:refs/heads/cloud-data"
+      - name: Show log
+        if: always()
+        run: tail -20 data/auto.log

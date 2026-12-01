@@ -70,13 +70,9 @@ def save_status(**kw):
 
 
 def schedule(day: str) -> pd.DataFrame:
-    from nba_api.stats.endpoints import scoreboardv2
-    g = scoreboardv2.ScoreboardV2(game_date=day, timeout=60).get_data_frames()[0]
-    g = g.drop_duplicates("GAME_ID")
-    tip = pd.to_datetime(day + " " + g.GAME_STATUS_TEXT.str.replace(" ET", "", regex=False).str.strip(),
-                         format="%Y-%m-%d %I:%M %p", errors="coerce")
-    g["TIP"] = tip.dt.tz_localize(ET)
-    return g[["GAME_ID", "HOME_TEAM_ID", "VISITOR_TEAM_ID", "TIP"]]
+    """Tonight's games from ESPN (stats.nba.com blocks cloud servers and is flaky from home)."""
+    import espn
+    return espn.schedule(day)
 
 
 def upcoming_rows(games: pd.DataFrame, day: str):
@@ -151,7 +147,8 @@ def already_logged(day: str) -> set:
     return set(log.GAME_ID.str.zfill(10))
 
 
-def run(no_odds: bool = False, within: int | None = None, skip_done: bool = False, quiet: bool = False):
+def run(no_odds: bool = False, within: int | None = None, skip_done: bool = False, quiet: bool = False,
+        game_ids=None):
     """within: only games tipping in the next N minutes. skip_done: skip games already logged today with lines."""
     now = datetime.now(ET)
     day = now.strftime("%Y-%m-%d")
@@ -161,6 +158,8 @@ def run(no_odds: bool = False, within: int | None = None, skip_done: bool = Fals
         games = games[games.TIP <= now + pd.Timedelta(minutes=within)]
     if skip_done:
         games = games[~games.GAME_ID.isin(already_logged(day))]
+    if game_ids is not None:
+        games = games[games.GAME_ID.isin(game_ids)]
     save_status(last_check_et=now.strftime("%Y-%m-%d %H:%M"))
     if games.empty:
         print("No games to run right now.")

@@ -38,7 +38,8 @@ Charts: [baseline calibration](reports/calibration.png) · [model vs. market cal
 ## Layout
 
 ```
-src/pull_gamelogs.py     box scores from stats.nba.com (run locally; it blocks cloud IPs)
+src/pull_gamelogs.py     full-season box scores from stats.nba.com (run locally; it blocks cloud IPs)
+src/espn.py              daily schedule and box scores from ESPN (works from the cloud)
 src/injury_reports.py    downloads and parses official injury report PDFs
 src/pull_odds.py         historical prop lines from The Odds API, with a credit budget
 src/features.py          pregame features (tip-off or 9:45 AM cutoff)
@@ -57,7 +58,7 @@ tests/                   leakage and math checks
 
 - **Dashboard:** double-click `Open Props App.command` (or run `.venv/bin/streamlit run app.py`). It shows tonight's props, model vs. market, each player's projected distribution, and a running track record.
 - **Automatic runs:** `./install_schedule.sh` turns on a macOS background job. Every 30 minutes it checks for games tipping in the next 75 minutes; for each one it saves the latest injury report, runs the model, pulls that game's lines and logs the forecast to `forecasts/forecast_log.csv`. Each morning it refreshes box scores and grades past forecasts (`forecasts/settled.csv`). `./install_schedule.sh off` turns it off. The Mac has to be awake.
-- **Public demo:** after each run, the model's projections (never the sportsbook odds) are pushed to the `demo-data` branch, which the live demo reads. A GitHub Action visits the demo every 6 hours so it doesn't fall asleep.
+- **Runs in the cloud too:** `.github/workflows/daily.yml` runs the same tick on GitHub's servers every 30 minutes, so the public demo updates even when the laptop is off. It uses ESPN's public API for schedules and box scores (stats.nba.com blocks cloud servers) and keeps its working data on the `cloud-data` branch. It publishes model projections only, never sportsbook odds, to the `demo-data` branch that the live demo reads. Another Action visits the demo every 6 hours so it doesn't fall asleep.
 - **API credits:** about 3 per game. Put `ODDS_MARKETS=player_points` in `.env` to use 1 per game, which fits the free tier.
 
 ## Run it
