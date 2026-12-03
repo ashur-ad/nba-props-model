@@ -1,0 +1,122 @@
+"""Tonight's pick'em board: every PrizePicks/Underdog line priced by the sharp books and the model.
+
+For each app line on a game that hasn't started:
+  sharp_p   fair chance from the sharp books (power devig), at the app's exact line when a
+            sharp book posts it, otherwise shifted to the app's line with the model's distribution
+  model_p   the model's own chance (points/rebounds/assists only)
+  combo_p   the two blended in log-odds with the weight the backtest found (7% model)
+Then it builds the best entry for a chosen payout: the top picks from different games.
+
+Used by the dashboard (app.py). Data comes from src/line_logger.py, either running on this
+Mac or pulled from the cloud's encrypted lines-data branch.
+"""
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lag_study import fair_at, model_pmfs, p_over_pmf  # noqa: E402
+from line_logger import APPS, ET, OUT, SHARP  # noqa: E402
+from market import implied, power_devig  # noqa: E402
+
+MODEL_W = 0.07   # blend weight on the model, from the market backtest (reports/market_summary.md)
+APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog"}
+STAT_WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists", "FG3M": "threes"}
+# all-or-nothing payouts. Underdog's come from its help center snippets (unconfirmed, check the app);
+# PrizePicks' Power payouts are from its Sept 2026 article, but real-money PrizePicks may be peer-to-peer.
+ENTRIES = {
+    "Underdog 2-pick (3.5x)": ("underdog", 2, 3.5),
+    "Underdog 3-pick (6.5x)": ("underdog", 3, 6.5),
+    "PrizePicks 2-pick Power (3x)": ("prizepicks", 2, 3.0),
+    "PrizePicks 3-pick Power (6x)": ("prizepicks", 3, 6.0),
+    "PrizePicks 4-pick Power (10x)": ("prizepicks", 4, 10.0),
+    "PrizePicks 6-pick Power (37.5x)": ("prizepicks", 6, 37.5),
+}
+
+
+def breakeven(n, mult):
+    return mult ** (-1 / n)
+
+
+def refresh(max_age_min=10):
+    """Pull the cloud logger's data if nothing local has been written lately. Returns a note."""
+    files = sorted(OUT.glob("changes_*.parquet"))
+    age = (time.time() - files[-1].stat().st_mtime) / 60 if files else 1e9
+    if age <= max_age_min:
+        return "live on this Mac"
+    try:
+        import lines_vault
+        lines_vault.pull()
+        return "pulled from the cloud logger"
+    except Exception as exc:  # offline, branch not there yet, no key
+        return f"couldn't pull cloud data ({type(exc).__name__})"
+
+
+def latest_state():
+    """Last known line per (game, book, stat, player) for games that haven't started."""
+    files = sorted(OUT.glob("changes_*.parquet"))[-2:]
+    if not files:
+        return pd.DataFrame(), None
+    ch = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
+    ch["commence"] = pd.to_datetime(ch.commence, utc=True)
+    ch = ch[ch.commence > datetime.now(timezone.utc)]
+    if ch.empty:
+        return ch, None
+    last = ch.sort_values("polled_at").groupby(["event_id", "book", "stat", "player"]).tail(1)
+    last = last[last.line.notna()].copy()
+    last["day"] = last.commence.dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
+    return last, pd.to_datetime(ch.polled_at, utc=True).max()
+
+
+def _logit(p):
+    p = np.clip(p, 1e-4, 1 - 1e-4)
+    return np.log(p / (1 - p))
+
+
+def board():
+    last, updated = latest_state()
+    if last.empty:
+        return pd.DataFrame(), updated
+    sh = last[last.book.isin(SHARP) & last.over.notna() & last.under.notna()].copy()
+    sh["p"] = power_devig(implied(sh.over), implied(sh.under))
+    sh_idx = sh.set_index(["event_id", "stat", "player"]).sort_index()
+    pmfs = model_pmfs()
+    rows = []
+    for r in last[last.book.isin(APPS)].itertuples(index=False):
+        k = (r.event_id, r.stat, r.player)
+        if k not in sh_idx.index:
+            continue
+        sharp = sh_idx.loc[[k]]
+        pmf = pmfs.get((r.day, r.player, r.stat))
+        p, how = fair_at(r.line, sharp, pmf)
+        if np.isnan(p):
+            continue
+        mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
+        combo = p if np.isnan(mp) else 1 / (1 + np.exp(-((1 - MODEL_W) * _logit(p) + MODEL_W * _logit(mp))))
+        side = "over" if combo >= 0.5 else "under"
+        flip = (lambda x: x) if side == "over" else (lambda x: 1 - x)
+        rows.append(dict(app=r.book, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
+                         player=r.player.title(), stat=r.stat, line=r.line, side=side,
+                         sharp_p=flip(p), model_p=flip(mp) if not np.isnan(mp) else np.nan, combo_p=flip(combo),
+                         how=how, books=int(sharp.book.nunique()),
+                         sharp_lines=", ".join(f"{b}: {l:g}" for b, l in zip(sharp.book, sharp.line)),
+                         polled_at=r.polled_at))
+    b = pd.DataFrame(rows)
+    if len(b):
+        b = b.sort_values("combo_p", ascending=False).reset_index(drop=True)
+    return b, updated
+
+
+def best_entry(b, entry):
+    """Top picks for one entry type: the app's best legs, one per game so they don't move together."""
+    app, n, mult = ENTRIES[entry]
+    cand = b[(b.app == app) & (b.combo_p >= breakeven(n, mult))]
+    legs = cand.drop_duplicates("event_id").drop_duplicates("player").head(n)
+    if len(legs) < n:
+        return legs, np.nan, np.nan
+    p_all = float(np.prod(legs.combo_p))
+    return legs, p_all, p_all * mult - 1
