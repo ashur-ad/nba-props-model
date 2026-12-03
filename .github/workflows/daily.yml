@@ -3,6 +3,7 @@ name: Daily forecasts
 # Every 30 minutes from 6 AM to 11:30 PM ET it does one tick of src/auto.py:
 # box scores and grading each morning, an early look at the whole slate, and a fresh
 # run with the latest injury report before each game. Results go to the public demo.
+# Each run waits for the next slot and starts the next run itself; the cron line is a backup.
 # Its working data (box scores, injury reports, forecasts) lives on the cloud-data branch.
 on:
   schedule:
@@ -11,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # lets each run start the next one (GitHub's own timer skips most runs)
 
 concurrency:
   group: daily-forecasts
@@ -19,7 +21,7 @@ concurrency:
 jobs:
   tick:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 340
     env:
       CLOUD: "1"
     steps:
@@ -50,3 +52,14 @@ jobs:
       - name: Show log
         if: always()
         run: tail -20 data/auto.log
+      - name: Wait, then start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          s=$(python src/chain_wait.py daily)
+          echo "next run in $((s / 60)) min"
+          sleep "$s"
+          curl -sf -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/daily.yml/dispatches" \
+            -d '{"ref":"main"}'

@@ -1,8 +1,8 @@
 name: Line logger
 # Logs PrizePicks/Underdog lines next to sharp sportsbook lines for the lag study
-# (docs/lag_study_plan.md). Each run polls for about 40 minutes; runs queue back to
-# back from late morning to the last tip. Odds can't be published, so the data is
-# encrypted (src/lines_vault.py) before it's saved to the lines-data branch.
+# (docs/lag_study_plan.md). Each run polls for about 40 minutes, then waits until games
+# are near and starts the next run itself (GitHub's timer skips most runs, so cron is
+# only a backup). Odds can't be published, so the data is encrypted (src/lines_vault.py) before it's saved to the lines-data branch.
 # Needs the repo secret ODDS_API_KEY; without it every run exits right away.
 on:
   schedule:
@@ -11,6 +11,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # lets each run start the next one (GitHub's own timer skips most runs)
 
 concurrency:
   group: line-logger
@@ -19,7 +20,7 @@ concurrency:
 jobs:
   log:
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 350
     env:
       ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
       LINES_DAILY_CAP: "2500"
@@ -59,3 +60,14 @@ jobs:
           git add -f vault
           commit=$(git commit-tree "$(git write-tree)" -m "Line logger $(date -u +%F' '%H:%M)")
           git push -f -q origin "$commit:refs/heads/lines-data"
+      - name: Wait, then start the next run
+        if: always() && steps.key.outputs.ok == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          s=$(python src/chain_wait.py lines || echo 600)
+          echo "next run in $((s / 60)) min"
+          sleep "$s"
+          curl -sf -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/lines.yml/dispatches" \
+            -d '{"ref":"main"}'

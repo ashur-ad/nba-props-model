@@ -194,7 +194,7 @@ def run(minutes: float, once: bool = False):
             tip = datetime.fromisoformat(e["commence_time"].replace("Z", "+00:00"))
             if timedelta(0) < tip - t <= timedelta(hours=WINDOW_H):
                 live.append((e, tip))
-        if not live and (once or time.monotonic() - start > 60 * minutes - 60):
+        if not live and once:
             print("no games in the window", flush=True)
             break
         try:
