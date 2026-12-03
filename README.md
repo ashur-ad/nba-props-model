@@ -48,6 +48,8 @@ src/backtest.py          walk-forward test vs. a naive baseline
 src/market.py            de-vigging and consensus market lines
 src/market_backtest.py   model vs. closing market, information test, paper bets
 src/open_test.py         10 AM line-move and closing-line-value test
+src/line_logger.py       pick'em vs sharp-book line logger (lag study)
+src/lag_study.py         lag and stale-pick analysis
 tests/                   leakage and math checks
 ```
 
@@ -59,6 +61,7 @@ tests/                   leakage and math checks
 - **Dashboard:** double-click `Open Props App.command` (or run `.venv/bin/streamlit run app.py`). It shows tonight's props, model vs. market, each player's projected distribution, and a running track record.
 - **Automatic runs:** `./install_schedule.sh` turns on a macOS background job. Every 30 minutes it checks for games tipping in the next 75 minutes; for each one it saves the latest injury report, runs the model, pulls that game's lines and logs the forecast to `forecasts/forecast_log.csv`. Each morning it refreshes box scores and grades past forecasts (`forecasts/settled.csv`). `./install_schedule.sh off` turns it off. The Mac has to be awake.
 - **Runs in the cloud too:** `.github/workflows/daily.yml` runs the same tick on GitHub's servers every 30 minutes, so the public demo updates even when the laptop is off. It uses ESPN's public API for schedules and box scores (stats.nba.com blocks cloud servers) and keeps its working data on the `cloud-data` branch. It publishes model projections only, never sportsbook odds, to the `demo-data` branch that the live demo reads. Another Action visits the demo every 6 hours so it doesn't fall asleep.
+- **Pick'em line-lag study (in progress):** `src/line_logger.py` records PrizePicks and Underdog lines next to sharp books (Pinnacle, BetOnline, FanDuel, DraftKings) in the 3 hours before each game. It polls every minute for 10 minutes after a sharp move or a new injury report. `src/lag_study.py` measures how long the apps take to catch up and whether the stale lines win. The hypotheses and stop rules were written down before any data came in: [docs/lag_study_plan.md](docs/lag_study_plan.md). `.github/workflows/lines.yml` runs the logger in the cloud and encrypts the odds before saving them, since they can't be shared.
 - **API credits:** about 3 per game. Put `ODDS_MARKETS=player_points` in `.env` to use 1 per game, which fits the free tier.
 
 ## Run it

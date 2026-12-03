@@ -1,0 +1,297 @@
+"""Analyze the line logger's data: do pick'em apps lag the sharp books, and do stale picks win?
+
+Implements the tests written down in docs/lag_study_plan.md before any data existed.
+  H1  lag:   after a sharp book consensus moves 1+, how long until the app follows
+  H2  edge:  picks where the sharp fair probability at the app's line is >= 55%
+  H3  model: hit rate when the model agrees vs disagrees (exploratory)
+
+Writes data/lines/lag_report.md (kept local: it's built from odds data).
+
+Usage:  python src/lag_study.py
+"""
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.stats import binomtest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from line_logger import APPS, ET, OUT, SHARP  # noqa: E402
+from market import implied, norm, power_devig  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+THRESH = 0.55
+BREAKEVENS = {"Underdog 3-pick 6.5x": 0.536, "6-pick power": 0.547, "2-pick 3x": 0.577}
+STALE_AT = [2, 5, 15, 30]
+
+
+def load():
+    ch = [pd.read_parquet(f) for f in sorted(OUT.glob("changes_*.parquet"))]
+    po = [pd.read_parquet(f) for f in sorted(OUT.glob("polls_*.parquet"))]
+    if not ch:
+        sys.exit("No line data yet. Run src/line_logger.py (or lines_vault.py pull) first.")
+    ch, po = pd.concat(ch, ignore_index=True), pd.concat(po, ignore_index=True)
+    ch["commence"] = pd.to_datetime(ch.commence, utc=True)
+    ch["day"] = ch.commence.dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
+    po = po[po.ok]
+    return ch, po
+
+
+def states_at_polls(ch, po):
+    """Every prop's state (line, over, under) at every successful poll of its event."""
+    out = []
+    for eid, polls in po.groupby("event_id"):
+        c = ch[ch.event_id == eid].sort_values("polled_at")
+        if c.empty:
+            continue
+        meta = c.iloc[0][["commence", "day", "home", "away"]]
+        for t in sorted(polls.polled_at.unique()):
+            snap = c[c.polled_at <= t].groupby(["book", "stat", "player"]).tail(1)
+            snap = snap[snap.line.notna()].assign(t=t)
+            out.append(snap)
+        _ = meta
+    s = pd.concat(out, ignore_index=True)
+    reason = po.set_index(["event_id", "polled_at"]).reason
+    s["reason"] = [reason.get((e, t), "base") for e, t in zip(s.event_id, s.t)]
+    return s
+
+
+def sharp_table(s):
+    """Fair P(over) at each sharp book's own line, plus the consensus (median) sharp line."""
+    sh = s[s.book.isin(SHARP) & s.over.notna() & s.under.notna()].copy()
+    sh["p"] = power_devig(implied(sh.over), implied(sh.under))
+    cons = sh.groupby(["event_id", "t", "stat", "player"]).line.median().rename("cons")
+    return sh, cons
+
+
+# ---------------------------------------------------------------- H1: lag
+def lag_events(s, cons):
+    c = cons.reset_index().sort_values("t")
+    apps = s[s.book.isin(APPS)].set_index(["event_id", "stat", "player", "book"]).sort_index()
+    rows = []
+    for (eid, stat, pl), g in c.groupby(["event_id", "stat", "player"]):
+        g = g.reset_index(drop=True)
+        for i in range(1, len(g)):
+            old, new, t0 = g.cons[i - 1], g.cons[i], g.t[i]
+            move = new - old
+            if abs(move) < 1:
+                continue
+            tip = s.loc[s.event_id == eid, "commence"].iloc[0]
+            for app in APPS:
+                k = (eid, stat, pl, app)
+                if k not in apps.index:
+                    continue
+                a = apps.loc[[k]].sort_values("t")
+                before = a[a.t < t0]
+                if before.empty:
+                    continue
+                L0 = before.line.iloc[-1]
+                if abs(L0 - new) <= abs(L0 - old) - 0.01:  # app was already closer to the new number
+                    continue
+                after = a[a.t >= t0]
+                # the app "follows" once its line moved toward the new number by half the move, or it's pulled
+                followed = after[(np.sign(move) * (after.line - L0) >= abs(move) / 2)]
+                gone_t = None
+                last_seen = a.t.max()
+                polls_after = s[(s.event_id == eid) & (s.t > last_seen)].t
+                if len(polls_after):
+                    gone_t = polls_after.min()  # prop disappeared from the app
+                    if gone_t <= t0:
+                        continue  # already pulled before the sharp move: nothing to lag
+                cand = [x for x in [followed.t.min() if len(followed) else None, gone_t] if x is not None]
+                if cand:
+                    lag, done = (min(cand) - t0).total_seconds() / 60, True
+                else:  # censored: still stale at tip, or at the last poll so far
+                    end = min(tip, s.loc[s.event_id == eid, "t"].max())
+                    lag, done = (end - t0).total_seconds() / 60, False
+                rows.append(dict(event_id=eid, stat=stat, player=pl, app=app, t0=t0, move=move, app_line=L0,
+                                 lag_min=lag, followed=done, mins_to_tip=(tip - t0).total_seconds() / 60))
+    return pd.DataFrame(rows)
+
+
+def stale_share(lags, m):
+    """Share still stale after m minutes, among moves we watched for at least m minutes."""
+    ok = lags[(lags.followed) | (lags.lag_min >= m)]
+    return (ok.lag_min >= m).mean() if len(ok) else np.nan, len(ok)
+
+
+# ---------------------------------------------------------------- H2: stale picks
+def model_pmfs():
+    out = {}
+    for f in (ROOT / "data" / "dists").glob("*.parquet"):
+        d = pd.read_parquet(f)
+        for r in d.itertuples(index=False):
+            out[(f.stem, norm(r.PLAYER), r.STAT)] = np.asarray(r.pmf)
+    return out
+
+
+def p_over_pmf(pmf, line):
+    over = pmf[int(np.floor(line)) + 1:].sum()
+    if float(line).is_integer():
+        push = pmf[int(line)] if int(line) < len(pmf) else 0
+        return over / max(1 - push, 1e-9)
+    return over
+
+
+def fair_at(line, sharp_rows, pmf):
+    """Sharp fair P(over) at the app's line: exact-line books if any, else shift the nearest by the model."""
+    same = sharp_rows[sharp_rows.line == line]
+    if len(same):
+        return same.p.mean(), "exact"
+    if pmf is None or sharp_rows.empty:
+        return np.nan, None
+    pin = sharp_rows[sharp_rows.book == "pinnacle"]
+    ref = pin if len(pin) else sharp_rows
+    ref = ref.iloc[(ref.line - line).abs().argsort()[:1]]
+    Ls, ps = ref.line.iloc[0], ref.p.iloc[0]
+    return float(np.clip(ps + p_over_pmf(pmf, line) - p_over_pmf(pmf, Ls), 0.01, 0.99)), "shifted"
+
+
+def picks(s, sh, pmfs):
+    sh_idx = sh.set_index(["event_id", "t", "stat", "player"]).sort_index()
+    app = s[s.book.isin(APPS)].sort_values("t")
+    rows, taken = [], set()
+    for r in app.itertuples(index=False):
+        k = (r.event_id, r.t, r.stat, r.player)
+        if k not in sh_idx.index:
+            continue
+        pmf = pmfs.get((r.day, r.player, r.stat))
+        p, how = fair_at(r.line, sh_idx.loc[[k]], pmf)
+        if np.isnan(p):
+            continue
+        side = "over" if p >= THRESH else "under" if p <= 1 - THRESH else None
+        if side is None or (r.day, r.player, r.stat, side, r.book) in taken:
+            continue
+        taken.add((r.day, r.player, r.stat, side, r.book))
+        mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
+        rows.append(dict(day=r.day, event_id=r.event_id, t=r.t, commence=r.commence, app=r.book, stat=r.stat,
+                         player=r.player, line=r.line, side=side, p_side=p if side == "over" else 1 - p, how=how,
+                         reason=r.reason, mins_to_tip=(r.commence - r.t).total_seconds() / 60,
+                         model_p_side=(mp if side == "over" else 1 - mp) if pmf is not None else np.nan))
+    return pd.DataFrame(rows)
+
+
+def grade(pk, s, sh, pmfs):
+    logs = pd.concat([pd.read_parquet(f) for f in (ROOT / "data" / "raw").glob("player_logs_*.parquet")])
+    logs["day"] = pd.to_datetime(logs.GAME_DATE).dt.strftime("%Y-%m-%d")
+    logs["player"] = logs.PLAYER_NAME.map(norm)
+    box = logs.drop_duplicates(["day", "player"]).set_index(["day", "player"])
+    res, final_line, close_p = [], [], []
+    last = s.sort_values("t").groupby(["event_id", "book", "stat", "player"]).tail(1).set_index(
+        ["event_id", "book", "stat", "player"])
+    sh_last = sh.sort_values("t")
+    for r in pk.itertuples(index=False):
+        b = box.loc[(r.day, r.player)] if (r.day, r.player) in box.index else None
+        if b is None or b.MIN == 0:
+            res.append(np.nan)
+        else:
+            x = b[r.stat]
+            res.append(np.nan if x == r.line else float((x > r.line) == (r.side == "over")))
+        lk = (r.event_id, r.app, r.stat, r.player)
+        final_line.append(last.line.get(lk, np.nan))
+        g = sh_last[(sh_last.event_id == r.event_id) & (sh_last.stat == r.stat) & (sh_last.player == r.player)]
+        if len(g):
+            g = g[g.t == g.t.max()]
+            p, _ = fair_at(r.line, g, pmfs.get((r.day, r.player, r.stat)))
+            close_p.append(p if r.side == "over" else 1 - p)
+        else:
+            close_p.append(np.nan)
+    pk = pk.assign(hit=res, final_line=final_line, close_p_side=close_p)
+    pk["line_clv"] = np.where(pk.side == "over", pk.final_line - pk.line, pk.line - pk.final_line)
+    return pk
+
+
+def boot_ci(pk, n=2000, seed=0):
+    g = pk.dropna(subset=["hit"]).groupby("event_id").hit.agg(["sum", "count"])
+    if len(g) < 5:
+        return np.nan, np.nan
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(g), (n, len(g)))
+    rates = g["sum"].values[idx].sum(1) / g["count"].values[idx].sum(1)
+    return np.quantile(rates, 0.05), np.quantile(rates, 0.95)
+
+
+def summary_rows(d):
+    d = d.dropna(subset=["hit"])
+    if d.empty:
+        return dict(n=0)
+    return dict(n=len(d), hit=d.hit.mean(), avg_p=d.p_side.mean(), line_clv=d.line_clv.mean(),
+                close_p=d.close_p_side.mean())
+
+
+def main():
+    ch, po = load()
+    s = states_at_polls(ch, po)
+    sh, cons = sharp_table(s)
+    lags = lag_events(s, cons)
+    pmfs = model_pmfs()
+    pk = picks(s, sh, pmfs)
+    pk = grade(pk, s, sh, pmfs) if len(pk) else pk
+    days = sorted(ch.day.unique())
+    L = [f"# Pick'em line-lag study: results so far\n",
+         f"Data: {len(days)} day(s) ({days[0]} to {days[-1]}), {po.event_id.nunique()} games, {len(po):,} polls "
+         f"({(po.reason != 'base').mean():.0%} of them bursts), {int(po.credits.sum()):,} credits.\n",
+         "Plan and stop rules: docs/lag_study_plan.md\n", "## H1: do the apps lag the sharp books?\n"]
+    if lags.empty:
+        L.append("No sharp moves of 1+ with an app line to compare yet.\n")
+    else:
+        L.append(f"{len(lags)} app-lines caught on the wrong side of a sharp move "
+                 f"({lags.followed.sum()} later followed, {(~lags.followed).sum()} not yet when last seen).\n")
+        L.append("| App | moves | median lag (min, followed only) | " + " | ".join(f"stale at {m}m" for m in STALE_AT) + " |")
+        L.append("|---|---|---|" + "---|" * len(STALE_AT))
+        for app, g in [("all", lags)] + list(lags.groupby("app")):
+            cells = []
+            for m in STALE_AT:
+                sh_, n_ = stale_share(g, m)
+                cells.append(f"{sh_:.0%} (n={n_})" if n_ else "–")
+            med = g[g.followed].lag_min.median()
+            L.append(f"| {app} | {len(g)} | {med:.1f} | " + " | ".join(cells) + " |")
+        s5, n5 = stale_share(lags, 5)
+        verdict = ("meets" if (n5 >= 100 and s5 >= 0.25) else "doesn't meet yet")
+        L.append(f"\nPre-registered bar (>=25% still stale at 5 min over >=100 moves): **{verdict}** "
+                 f"({s5:.0%} over {n5}).\n")
+    L.append("## H2: do stale picks clear the break-even?\n")
+    if pk.empty:
+        L.append("No picks with sharp fair probability >= 55% at an app line yet.\n")
+    else:
+        g = pk.dropna(subset=["hit"])
+        lo, hi = boot_ci(pk)
+        L.append(f"{len(pk)} flagged picks, {len(g)} graded so far.\n")
+        if len(g):
+            L.append(f"Hit rate **{g.hit.mean():.1%}** (90% game-clustered bootstrap {lo:.1%} to {hi:.1%}); "
+                     f"average sharp fair probability at pick time {g.p_side.mean():.1%}.\n")
+            for name, be in BREAKEVENS.items():
+                bt = binomtest(int(g.hit.sum()), len(g), be, alternative="greater")
+                L.append(f"- vs {name} ({be:.1%}): one-sided p = {bt.pvalue:.3f}")
+            L.append(f"\nApp line CLV: {g.line_clv.mean():+.2f} points on average "
+                     f"({(g.line_clv > 0).mean():.0%} moved our way, {(g.line_clv < 0).mean():.0%} against).\n")
+            L.append("| Split | group | n | hit | avg fair p | line CLV |\n|---|---|---|---|---|---|")
+            for col in ["app", "stat", "reason", "how"]:
+                for k, d in pk.groupby(col):
+                    r = summary_rows(d)
+                    if r["n"]:
+                        L.append(f"| {col} | {k} | {r['n']} | {r['hit']:.1%} | {r['avg_p']:.1%} | {r['line_clv']:+.2f} |")
+            pk["window"] = pd.cut(pk.mins_to_tip, [0, 30, 90, 1e9], labels=["<30m", "30-90m", "90m+"])
+            for k, d in pk.groupby("window", observed=True):
+                r = summary_rows(d)
+                if r["n"]:
+                    L.append(f"| time to tip | {k} | {r['n']} | {r['hit']:.1%} | {r['avg_p']:.1%} | {r['line_clv']:+.2f} |")
+            m = g.dropna(subset=["model_p_side"])
+            if len(m):
+                L.append("\n## H3 (exploratory): does the model add anything?\n")
+                for lab, d in [("model agrees (>50%)", m[m.model_p_side > 0.5]), ("model disagrees", m[m.model_p_side <= 0.5])]:
+                    if len(d):
+                        L.append(f"- {lab}: {len(d)} picks, hit {d.hit.mean():.1%}")
+        n_graded = len(g)
+        L.append(f"\nProgress toward the 3,000-pick decision: {n_graded:,} graded.")
+    out = OUT / "lag_report.md"
+    out.write_text("\n".join(L) + "\n")
+    pk.to_parquet(OUT / "picks.parquet", index=False) if len(pk) else None
+    lags.to_parquet(OUT / "lags.parquet", index=False) if len(lags) else None
+    print("\n".join(L))
+    print(f"\nsaved {out.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
