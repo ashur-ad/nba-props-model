@@ -119,16 +119,21 @@ tab_picks, tab_simple, tab_tonight, tab_record, tab_auto, tab_how = st.tabs(
 import pickem_board as PB  # noqa: E402
 
 
+@st.cache_resource(ttl=600)
+def _rules_context():
+    return PB.R.Context()
+
+
 @st.cache_data(ttl=60)
 def _board(_key):
     note = PB.refresh()
-    b, updated = PB.board()
+    b, updated = PB.board(_rules_context())
     return b, updated, note
 
 
 @st.cache_data(ttl=600)
-def _paper_record():
-    f = ROOT / "data" / "lines" / "picks.parquet"
+def _paper_record(name):
+    f = ROOT / "data" / "lines" / name
     if not f.exists():
         return None
     p = pd.read_parquet(f)
@@ -139,23 +144,23 @@ def _pct(x):
     return "–" if pd.isna(x) else f"{x:.0%}"
 
 
-def board_card(r):
+def board_card(r, col):
     with st.container(border=True):
         st.markdown(f"**{r.player}**  \n:gray[{r.game} · {r.tip_label} · {PB.APP_NAME[r.app]}]")
         st.markdown(f"{':green-badge[MORE]' if r.side == 'over' else ':orange-badge[LESS]'} "
                     f"**{r.line:g} {PB.STAT_WORD[r.stat]}**")
-        st.markdown(f"Chance it hits **{r.combo_p:.0%}**  \n"
+        st.markdown(f"Chance it hits **{getattr(r, col):.0%}**  \n"
                     f":gray[Sharp books {_pct(r.sharp_p)} · your model {_pct(r.model_p)}]")
         st.caption(("Same line at the sharp books" if r.how == "exact"
-                    else "No sharp book posts this exact line, so it's estimated with the model")
+                    else f"Sharp books are {r.shift:g} pt off this line, so it's shifted with the model")
                    + f" · {r.books} book{'s' if r.books != 1 else ''}")
 
 
 with tab_picks:
     b, updated, note = _board(datetime.now(ET).strftime("%H:%M")[:4])  # cache key changes every 10 min
     st.caption("Research tool, not a picks service. These probabilities come from the sharp sportsbooks' odds "
-               "(with their cut removed) plus a little of the model. Whether they actually beat the apps is what "
-               "the lag study is testing. Fixed-payout pick'em isn't offered in California.")
+               "with their cut removed. Whether they actually beat the apps is what the lag study is testing. "
+               "Fixed-payout pick'em isn't offered in California.")
     if b.empty:
         st.info(f"No app lines for games that haven't started yet ({note}). Lines get tracked from 3 hours "
                 "before each tip, so check back in the afternoon.")
@@ -166,6 +171,12 @@ with tab_picks:
         st.caption(f"Lines updated {age:.0f} min ago ({note}) · {b.event_id.nunique()} games · "
                    f"{len(b)} app lines priced")
 
+        strict = st.toggle("Strict picks (v2)", value=True,
+                           help="Sharp books only, Pinnacle plus one more must post it, no unders when a rotation "
+                                "teammate is out, no picks on questionable players, blowout checks, at most 2 per "
+                                "game. Off = the v1 board: every line, with 7% model blended in.")
+        col = "sharp_p" if strict else "combo_p"
+        pool = PB.v2(b) if strict else b
         c1, c2 = st.columns([2, 1])
         entry = c1.selectbox("Entry type", list(PB.ENTRIES), index=1,
                              help="Payouts are what each app lists for an all-or-nothing entry. Check the app: "
@@ -174,7 +185,7 @@ with tab_picks:
         be = PB.breakeven(n, mult)
         c2.metric("Each pick needs", f"{be:.1%}", help=f"{mult:g}x for {n} picks: (1/{mult:g})^(1/{n})")
 
-        legs, p_all, ev = PB.best_entry(b, entry)
+        legs, p_all, ev = PB.best_entry(pool, entry, col)
         with st.container(border=True):
             st.markdown(f"#### Best {entry.split(' (')[0]} right now")
             if np.isnan(p_all):
@@ -182,7 +193,7 @@ with tab_picks:
             else:
                 for r in legs.itertuples():
                     st.markdown(f"- {':green-badge[MORE]' if r.side == 'over' else ':orange-badge[LESS]'} "
-                                f"**{r.player}** {r.line:g} {PB.STAT_WORD[r.stat]} · {r.combo_p:.0%} · "
+                                f"**{r.player}** {r.line:g} {PB.STAT_WORD[r.stat]} · {getattr(r, col):.0%} · "
                                 f":gray[{r.game}, {r.tip_label}]")
                 m1, m2, m3 = st.columns(3)
                 m1.metric("Chance all hit", f"{p_all:.1%}")
@@ -196,7 +207,7 @@ with tab_picks:
         stat_f = f2.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists", "Threes"], default="All")
         exact = f3.toggle("Only lines a sharp book also posts", value=False,
                           help="Skips the estimated ones, which lean on the model")
-        v = b[b.combo_p >= be]
+        v = pool[pool[col] >= be]
         if which and which != "Both":
             v = v[v.app == which.lower()]
         if stat_f and stat_f != "All":
@@ -210,31 +221,43 @@ with tab_picks:
         show_all = st.toggle(f"Show all {len(v)}", value=False) if len(v) > 12 else True
         for i, r in enumerate((v if show_all else v.head(12)).itertuples()):
             with cols[i % 3]:
-                board_card(r)
+                board_card(r, col)
+
+        if strict:
+            out = b[b.why != ""]
+            capped = len(b) - len(out) - len(pool)
+            with st.expander(f"Left out by the v2 rules ({len(out)}, plus {capped} over the 2-per-game cap)"):
+                t = out[["player", "stat", "line", "side", "sharp_p", "why", "game"]].copy()
+                st.dataframe(t, hide_index=True, use_container_width=True, column_config={
+                    "sharp_p": st.column_config.NumberColumn("Sharp books", format="%.3f"),
+                    "why": "Why it's out"})
 
         with st.expander("Every app line, priced"):
-            t = b[["app", "player", "stat", "line", "side", "combo_p", "sharp_p", "model_p", "how", "sharp_lines",
-                   "game", "tip_label"]].copy()
+            t = b[["app", "player", "stat", "line", "side", "sharp_p", "combo_p", "model_p", "how", "why",
+                   "sharp_lines", "game", "tip_label"]].copy()
             t["app"] = t.app.map(PB.APP_NAME)
             st.dataframe(t, hide_index=True, use_container_width=True, column_config={
-                "combo_p": st.column_config.ProgressColumn("Chance", format="%.3f", min_value=0.4, max_value=0.7),
-                "sharp_p": st.column_config.NumberColumn("Sharp books", format="%.3f"),
+                "sharp_p": st.column_config.ProgressColumn("Sharp books", format="%.3f", min_value=0.4, max_value=0.7),
+                "combo_p": st.column_config.NumberColumn("v1 blend", format="%.3f"),
+                "why": "v2 rules",
                 "model_p": st.column_config.NumberColumn("Model", format="%.3f"),
                 "sharp_lines": "Sharp books' lines", "tip_label": "Tip"})
 
-    rec = _paper_record()
     with st.container(border=True):
         st.markdown("#### Paper track record")
-        if rec is None or rec.hit.notna().sum() == 0:
-            st.write("No graded picks yet. Picks get graded the morning after, once box scores are in "
-                     "(run `src/lag_study.py`).")
-        else:
-            g = rec.dropna(subset=["hit"])
+        st.caption("Picks get graded the morning after, once box scores are in (`src/lag_study.py`). "
+                   "Tiny samples swing a lot: it takes a few thousand picks to tell 55% from 53.6%.")
+        for label, name, since in [("v2, since it started Dec 4", "picks_v2.parquet", "2026-12-04"),
+                                   ("v2 rules replayed on earlier days too", "picks_v2.parquet", None),
+                                   ("v1 (every stale line)", "picks.parquet", None)]:
+            rec = _paper_record(name)
+            g = rec.dropna(subset=["hit"]) if rec is not None else pd.DataFrame(columns=["hit", "day"])
+            if since:
+                g = g[g.day >= since]
             a, b2, c = st.columns(3)
-            a.metric("Graded picks", f"{len(g):,}")
-            b2.metric("Hit rate", f"{g.hit.mean():.1%}")
+            a.metric(label, f"{len(g):,} graded")
+            b2.metric("Hit rate", f"{g.hit.mean():.1%}" if len(g) else "–")
             c.metric("Needed (Underdog 3-pick)", "53.6%")
-            st.caption("Tiny samples swing a lot: it takes a few thousand picks to tell 55% from 53.6%.")
 
 
 # ------------------------------------------------------------------ simple view

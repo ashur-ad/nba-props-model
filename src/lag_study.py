@@ -138,31 +138,40 @@ def fair_at(line, sharp_rows, pmf):
     """Sharp fair P(over) at the app's line: exact-line books if any, else shift the nearest by the model."""
     same = sharp_rows[sharp_rows.line == line]
     if len(same):
-        return same.p.mean(), "exact"
+        return same.p.mean(), "exact", 0.0
     if pmf is None or sharp_rows.empty:
-        return np.nan, None
+        return np.nan, None, np.nan
     pin = sharp_rows[sharp_rows.book == "pinnacle"]
     ref = pin if len(pin) else sharp_rows
     ref = ref.iloc[(ref.line - line).abs().argsort()[:1]]
     Ls, ps = ref.line.iloc[0], ref.p.iloc[0]
-    return float(np.clip(ps + p_over_pmf(pmf, line) - p_over_pmf(pmf, Ls), 0.01, 0.99)), "shifted"
+    return float(np.clip(ps + p_over_pmf(pmf, line) - p_over_pmf(pmf, Ls), 0.01, 0.99)), "shifted", abs(line - Ls)
 
 
-def picks(s, sh, pmfs):
+def picks(s, sh, pmfs, ctx=None):
+    """v1 picks, or v2 picks when `ctx` (pick_rules.Context) is given: same threshold, plus the v2 rules."""
+    import pick_rules as R
     sh_idx = sh.set_index(["event_id", "t", "stat", "player"]).sort_index()
     app = s[s.book.isin(APPS)].sort_values("t")
-    rows, taken = [], set()
+    rows, taken, per_game = [], set(), {}
     for r in app.itertuples(index=False):
         k = (r.event_id, r.t, r.stat, r.player)
         if k not in sh_idx.index:
             continue
         pmf = pmfs.get((r.day, r.player, r.stat))
-        p, how = fair_at(r.line, sh_idx.loc[[k]], pmf)
+        sharp = sh_idx.loc[[k]]
+        p, how, shift = fair_at(r.line, sharp, pmf)
         if np.isnan(p):
             continue
         side = "over" if p >= THRESH else "under" if p <= 1 - THRESH else None
         if side is None or (r.day, r.player, r.stat, side, r.book) in taken:
             continue
+        if ctx is not None:
+            if per_game.get(r.event_id, 0) >= R.PER_GAME:
+                continue
+            if R.check(ctx, r.player, r.day, r.t, r.event_id, side, how, shift, sharp.book.unique()):
+                continue  # fails now; may still qualify at a later poll
+            per_game[r.event_id] = per_game.get(r.event_id, 0) + 1
         taken.add((r.day, r.player, r.stat, side, r.book))
         mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
         rows.append(dict(day=r.day, event_id=r.event_id, t=r.t, commence=r.commence, app=r.book, stat=r.stat,
@@ -193,7 +202,7 @@ def grade(pk, s, sh, pmfs):
         g = sh_last[(sh_last.event_id == r.event_id) & (sh_last.stat == r.stat) & (sh_last.player == r.player)]
         if len(g):
             g = g[g.t == g.t.max()]
-            p, _ = fair_at(r.line, g, pmfs.get((r.day, r.player, r.stat)))
+            p, _, _ = fair_at(r.line, g, pmfs.get((r.day, r.player, r.stat)))
             close_p.append(p if r.side == "over" else 1 - p)
         else:
             close_p.append(np.nan)
@@ -220,6 +229,43 @@ def summary_rows(d):
                 close_p=d.close_p_side.mean())
 
 
+V2_START = "2026-12-04"
+
+
+def h2_section(pk, title, short=False):
+    L = [title + "\n"]
+    if pk.empty:
+        return L + ["No picks yet.\n"]
+    g = pk.dropna(subset=["hit"])
+    L.append(f"{len(pk)} flagged picks, {len(g)} graded so far.\n")
+    if not len(g):
+        return L
+    lo, hi = boot_ci(pk)
+    L.append(f"Hit rate **{g.hit.mean():.1%}** (90% game-clustered bootstrap {lo:.1%} to {hi:.1%}); "
+             f"average sharp fair probability at pick time {g.p_side.mean():.1%}. "
+             f"App line moved our way {(g.line_clv > 0).mean():.0%}, against {(g.line_clv < 0).mean():.0%}.\n")
+    for name, be in BREAKEVENS.items():
+        bt = binomtest(int(g.hit.sum()), len(g), be, alternative="greater")
+        L.append(f"- vs {name} ({be:.1%}): one-sided p = {bt.pvalue:.3f}")
+    if short:
+        return L + [""]
+    L.append("\n| Split | group | n | hit | avg fair p | line CLV |\n|---|---|---|---|---|---|")
+    pk = pk.assign(window=pd.cut(pk.mins_to_tip, [0, 30, 90, 1e9], labels=["<30m", "30-90m", "90m+"]))
+    for col in ["app", "stat", "side", "reason", "how", "window"]:
+        for k, d in pk.groupby(col, observed=True):
+            r = summary_rows(d)
+            if r["n"]:
+                L.append(f"| {col} | {k} | {r['n']} | {r['hit']:.1%} | {r['avg_p']:.1%} | {r['line_clv']:+.2f} |")
+    m = g.dropna(subset=["model_p_side"])
+    if len(m):
+        L.append("\nExploratory (H3), does the model add anything?")
+        for lab, d in [("model agrees (>50%)", m[m.model_p_side > 0.5]), ("model disagrees", m[m.model_p_side <= 0.5])]:
+            if len(d):
+                L.append(f"- {lab}: {len(d)} picks, hit {d.hit.mean():.1%}")
+    L.append(f"\nProgress toward the 3,000-pick decision: {len(g):,} graded.\n")
+    return L
+
+
 def main():
     ch, po = load()
     s = states_at_polls(ch, po)
@@ -228,6 +274,9 @@ def main():
     pmfs = model_pmfs()
     pk = picks(s, sh, pmfs)
     pk = grade(pk, s, sh, pmfs) if len(pk) else pk
+    import pick_rules as R
+    pk2 = picks(s, sh, pmfs, ctx=R.Context())
+    pk2 = grade(pk2, s, sh, pmfs) if len(pk2) else pk2
     days = sorted(ch.day.unique())
     L = [f"# Pick'em line-lag study: results so far\n",
          f"Data: {len(days)} day(s) ({days[0]} to {days[-1]}), {po.event_id.nunique()} games, {len(po):,} polls "
@@ -251,43 +300,14 @@ def main():
         verdict = ("meets" if (n5 >= 100 and s5 >= 0.25) else "doesn't meet yet")
         L.append(f"\nPre-registered bar (>=25% still stale at 5 min over >=100 moves): **{verdict}** "
                  f"({s5:.0%} over {n5}).\n")
-    L.append("## H2: do stale picks clear the break-even?\n")
-    if pk.empty:
-        L.append("No picks with sharp fair probability >= 55% at an app line yet.\n")
-    else:
-        g = pk.dropna(subset=["hit"])
-        lo, hi = boot_ci(pk)
-        L.append(f"{len(pk)} flagged picks, {len(g)} graded so far.\n")
-        if len(g):
-            L.append(f"Hit rate **{g.hit.mean():.1%}** (90% game-clustered bootstrap {lo:.1%} to {hi:.1%}); "
-                     f"average sharp fair probability at pick time {g.p_side.mean():.1%}.\n")
-            for name, be in BREAKEVENS.items():
-                bt = binomtest(int(g.hit.sum()), len(g), be, alternative="greater")
-                L.append(f"- vs {name} ({be:.1%}): one-sided p = {bt.pvalue:.3f}")
-            L.append(f"\nApp line CLV: {g.line_clv.mean():+.2f} points on average "
-                     f"({(g.line_clv > 0).mean():.0%} moved our way, {(g.line_clv < 0).mean():.0%} against).\n")
-            L.append("| Split | group | n | hit | avg fair p | line CLV |\n|---|---|---|---|---|---|")
-            for col in ["app", "stat", "reason", "how"]:
-                for k, d in pk.groupby(col):
-                    r = summary_rows(d)
-                    if r["n"]:
-                        L.append(f"| {col} | {k} | {r['n']} | {r['hit']:.1%} | {r['avg_p']:.1%} | {r['line_clv']:+.2f} |")
-            pk["window"] = pd.cut(pk.mins_to_tip, [0, 30, 90, 1e9], labels=["<30m", "30-90m", "90m+"])
-            for k, d in pk.groupby("window", observed=True):
-                r = summary_rows(d)
-                if r["n"]:
-                    L.append(f"| time to tip | {k} | {r['n']} | {r['hit']:.1%} | {r['avg_p']:.1%} | {r['line_clv']:+.2f} |")
-            m = g.dropna(subset=["model_p_side"])
-            if len(m):
-                L.append("\n## H3 (exploratory): does the model add anything?\n")
-                for lab, d in [("model agrees (>50%)", m[m.model_p_side > 0.5]), ("model disagrees", m[m.model_p_side <= 0.5])]:
-                    if len(d):
-                        L.append(f"- {lab}: {len(d)} picks, hit {d.hit.mean():.1%}")
-        n_graded = len(g)
-        L.append(f"\nProgress toward the 3,000-pick decision: {n_graded:,} graded.")
+    L += h2_section(pk, "## H2: do stale picks clear the break-even? (v1)")
+    L += h2_section(pk2, "## v2: same picks with game context (docs/lag_study_plan.md, v2 rules)")
+    new = pk2[pk2.day >= V2_START] if len(pk2) else pk2
+    L += h2_section(new, f"### v2 since launch ({V2_START}): the real test", short=True)
     out = OUT / "lag_report.md"
     out.write_text("\n".join(L) + "\n")
     pk.to_parquet(OUT / "picks.parquet", index=False) if len(pk) else None
+    pk2.to_parquet(OUT / "picks_v2.parquet", index=False) if len(pk2) else None
     lags.to_parquet(OUT / "lags.parquet", index=False) if len(lags) else None
     print("\n".join(L))
     print(f"\nsaved {out.relative_to(ROOT)}")

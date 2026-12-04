@@ -8,7 +8,9 @@ switches a game to every minute for 10 minutes when:
   * a new official injury report changes someone's status in that game.
 
 Only changes are stored (data/lines/changes_DAY.parquet) plus a log of every poll
-(data/lines/polls_DAY.parquet). Odds data is never published; in the cloud it is
+(data/lines/polls_DAY.parquet). For the v2 pick rules it also keeps each game's sharp
+spread and total every 30 minutes (games_DAY.parquet, 2 credits for all games) and
+every official injury report it reads (injury_DAY.parquet). Odds data is never published; in the cloud it is
 encrypted before it's saved (see .github/workflows/lines.yml).
 
 See docs/lag_study_plan.md for what this data is for.
@@ -48,6 +50,8 @@ BURST_MIN, BURST_LEN = 1, 10
 DAILY_CAP = int(os.environ.get("LINES_DAILY_CAP", 2500))   # credits per ET day
 FLOOR = int(os.environ.get("LINES_FLOOR", 5000))           # never go below this many credits left
 KEY = ["event_id", "book", "stat", "player"]
+GAME_BOOKS = ["pinnacle", "fanduel", "draftkings", "betonlineag"]
+GAMES_MIN = 30          # how often to refresh spreads and totals
 
 
 def now_utc():
@@ -76,6 +80,15 @@ class Store:
     def credits_today(self):
         old = int(self.polls.credits.sum()) if len(self.polls) else 0
         return old + sum(p["credits"] for p in self.new_polls)
+
+    def append(self, kind, df):
+        """Add rows to games_DAY / injury_DAY (small files, rewritten whole)."""
+        if df is None or df.empty:
+            return
+        f = OUT / f"{kind}_{self.day}.parquet"
+        old = pd.read_parquet(f) if f.exists() else None
+        OUT.mkdir(parents=True, exist_ok=True)
+        pd.concat([old, df], ignore_index=True).to_parquet(f, index=False)
 
     def flush(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -144,6 +157,7 @@ class InjuryWatch:
 
     def __init__(self):
         self.last_slot, self.prev = None, None
+        self.new_reports = []  # parsed reports not yet saved
 
     def check(self, events):
         import injury_reports as IR
@@ -161,6 +175,7 @@ class InjuryWatch:
                 continue
             rep = IR.parse(p)
             self.last_slot = s
+            self.new_reports.append(rep)
             cur = rep.set_index(["Team", "PlayerName"]).CurrentStatus.to_dict()
             if self.prev is not None:
                 changed = {team for (team, pl), st in cur.items() if self.prev.get((team, pl)) != st}
@@ -174,6 +189,26 @@ class InjuryWatch:
         return hot
 
 
+def game_lines(key, polled_at):
+    """Sharp spread (home team) and total for every game: one call, 2 credits."""
+    r = requests.get(f"{API}/odds", timeout=30, params={
+        "apiKey": key, "bookmakers": ",".join(GAME_BOOKS), "markets": "spreads,totals", "oddsFormat": "american"})
+    cost = int(r.headers.get("x-requests-last", 0) or 0)
+    rows = []
+    if r.status_code == 200:
+        for e in r.json():
+            for bk in e.get("bookmakers", []):
+                row = dict(polled_at=polled_at, event_id=e["id"], book=bk["key"], spread_home=np.nan, total=np.nan)
+                for mk in bk.get("markets", []):
+                    for o in mk.get("outcomes", []):
+                        if mk["key"] == "spreads" and o["name"] == e["home_team"]:
+                            row["spread_home"] = o.get("point")
+                        if mk["key"] == "totals" and o["name"] == "Over":
+                            row["total"] = o.get("point")
+                rows.append(row)
+    return pd.DataFrame(rows), cost, r.status_code == 200
+
+
 def run(minutes: float, once: bool = False):
     key = api_key()
     start = time.monotonic()
@@ -181,7 +216,7 @@ def run(minutes: float, once: bool = False):
     next_poll, burst_until, reason = {}, {}, {}
     watch = InjuryWatch()
     events, events_at = [], 0.0
-    left = None
+    left, games_at = None, None
     print(f"logger start {now_utc():%H:%M}Z, credits used today {store.credits_today()}", flush=True)
     while True:
         tick = time.monotonic()
@@ -205,7 +240,16 @@ def run(minutes: float, once: bool = False):
                 print(f"  injury report change -> burst {eid[:8]}", flush=True)
         except Exception as exc:
             print(f"  injury check skipped: {exc!r}", flush=True)
+        for rep in watch.new_reports:
+            store.append("injury", rep)
+        watch.new_reports = []
         used = store.credits_today()
+        if live and (games_at is None or t - games_at >= timedelta(minutes=GAMES_MIN)) and used < DAILY_CAP:
+            gl, cost, ok = game_lines(key, t)
+            store.append("games", gl)
+            store.new_polls.append(dict(polled_at=t, event_id="games", reason="games", credits=cost, ok=ok, books=""))
+            used += cost
+            games_at = t
         for e, tip in live:
             eid = e["id"]
             if not once and next_poll.get(eid, t) > t:

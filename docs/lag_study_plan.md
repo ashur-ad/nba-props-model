@@ -61,3 +61,19 @@ My model lost to the closing sportsbook market (Brier 0.247 vs 0.256), so this s
 - I'm not tuning the 55% threshold after seeing results. If I try other thresholds, I'll report every one of them.
 - I'm not counting picks after tip-off.
 - I'm not using the morning line-move result (the 64% figure) here. It comes from a different subset and needs its own held-out test.
+
+## v2 rules (added 2026-12-04, after 46 graded v1 picks)
+
+v1 went 20 for 46 (43.5%). That's too few picks to judge, and most came from one night. The v1 test continues unchanged. v2 is tracked as a separate record next to it. Its rules come from the backtest and from how minutes work, not from tuning on those 46 picks:
+
+1. **Sharp books only.** The probability comes from the sharp books alone, and the model gets zero weight. In the backtest the model leaned under: it put the average chance of an over at 47.2%, while overs actually hit 48.5%. The model is only used to shift a probability across a gap of at most 1 point between the app's line and a sharp book's line.
+2. **Well-backed prices.** Pinnacle and at least one other sharp book must post the prop.
+3. **Minutes shifts from injuries.** I use the latest official injury report posted before the pick.
+   - If a rotation teammate (20+ minutes a game over his last 10) is Out or Doubtful, there are no unders on that player unless he already averages 32+ minutes.
+   - If the player himself is Questionable or Doubtful, there's no pick.
+4. **Blowout risk.** When the sharp spread is 10 or more, there are no unders on bench players (under 24 minutes a game) and no overs on starters (30+ minutes).
+5. **No more than 2 picks per game,** taking the earliest that qualify, so one game can't sink a night.
+
+The 55% threshold, the break-evens and the stop rules don't change. The report shows v2 two ways:
+- **Since launch:** picks made from 2026-12-04 on. This is the real test.
+- **Replayed on earlier days:** v2's rules applied to the earlier data. Those days have no spread data, so rule 4 can't apply to them.

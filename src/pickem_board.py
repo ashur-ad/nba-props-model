@@ -4,7 +4,9 @@ For each app line on a game that hasn't started:
   sharp_p   fair chance from the sharp books (power devig), at the app's exact line when a
             sharp book posts it, otherwise shifted to the app's line with the model's distribution
   model_p   the model's own chance (points/rebounds/assists only)
-  combo_p   the two blended in log-odds with the weight the backtest found (7% model)
+  combo_p   the two blended in log-odds with the weight the backtest found (7% model), the v1 number
+  why       reasons the line fails the v2 rules (src/pick_rules.py); empty means it passes.
+            v2 uses sharp_p alone and keeps at most 2 picks per game.
 Then it builds the best entry for a chosen payout: the top picks from different games.
 
 Used by the dashboard (app.py). Data comes from src/line_logger.py, either running on this
@@ -22,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lag_study import fair_at, model_pmfs, p_over_pmf  # noqa: E402
 from line_logger import APPS, ET, OUT, SHARP  # noqa: E402
 from market import implied, power_devig  # noqa: E402
+import pick_rules as R  # noqa: E402
 
 MODEL_W = 0.07   # blend weight on the model, from the market backtest (reports/market_summary.md)
 APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog"}
@@ -77,7 +80,10 @@ def _logit(p):
     return np.log(p / (1 - p))
 
 
-def board():
+def board(ctx=None):
+    """ctx: a pick_rules.Context (slow to build, so callers can reuse one)."""
+    ctx = ctx or R.Context()
+    now = datetime.now(timezone.utc)
     last, updated = latest_state()
     if last.empty:
         return pd.DataFrame(), updated
@@ -92,31 +98,39 @@ def board():
             continue
         sharp = sh_idx.loc[[k]]
         pmf = pmfs.get((r.day, r.player, r.stat))
-        p, how = fair_at(r.line, sharp, pmf)
+        p, how, shift = fair_at(r.line, sharp, pmf)
         if np.isnan(p):
             continue
         mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
         combo = p if np.isnan(mp) else 1 / (1 + np.exp(-((1 - MODEL_W) * _logit(p) + MODEL_W * _logit(mp))))
-        side = "over" if combo >= 0.5 else "under"
+        side = "over" if p >= 0.5 else "under"   # v2: the sharp books pick the side
+        why = R.check(ctx, r.player, r.day, now, r.event_id, side, how, shift, sharp.book.unique())
         flip = (lambda x: x) if side == "over" else (lambda x: 1 - x)
         rows.append(dict(app=r.book, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
                          player=r.player.title(), stat=r.stat, line=r.line, side=side,
                          sharp_p=flip(p), model_p=flip(mp) if not np.isnan(mp) else np.nan, combo_p=flip(combo),
-                         how=how, books=int(sharp.book.nunique()),
+                         how=how, shift=shift, books=int(sharp.book.nunique()), why="; ".join(why),
                          sharp_lines=", ".join(f"{b}: {l:g}" for b, l in zip(sharp.book, sharp.line)),
                          polled_at=r.polled_at))
     b = pd.DataFrame(rows)
     if len(b):
-        b = b.sort_values("combo_p", ascending=False).reset_index(drop=True)
+        b = b.sort_values("sharp_p", ascending=False).reset_index(drop=True)
     return b, updated
 
 
-def best_entry(b, entry):
-    """Top picks for one entry type: the app's best legs, one per game so they don't move together."""
+def v2(b):
+    """Lines that pass the v2 rules, best 2 per game."""
+    ok = b[b.why == ""]
+    return ok.groupby("event_id", sort=False).head(R.PER_GAME)
+
+
+def best_entry(b, entry, col="sharp_p"):
+    """Top picks for one entry type: the app's best legs, one per game so they don't move together.
+    col is the probability to rank and price by: sharp_p for v2, combo_p for v1."""
     app, n, mult = ENTRIES[entry]
-    cand = b[(b.app == app) & (b.combo_p >= breakeven(n, mult))]
+    cand = b[(b.app == app) & (b[col] >= breakeven(n, mult))].sort_values(col, ascending=False)
     legs = cand.drop_duplicates("event_id").drop_duplicates("player").head(n)
     if len(legs) < n:
         return legs, np.nan, np.nan
-    p_all = float(np.prod(legs.combo_p))
+    p_all = float(np.prod(legs[col]))
     return legs, p_all, p_all * mult - 1
