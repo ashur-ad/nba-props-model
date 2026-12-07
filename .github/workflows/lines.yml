@@ -24,6 +24,7 @@ jobs:
     env:
       ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
       LINES_DAILY_CAP: "2500"
+      NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}   # phone alerts (src/alerts.py); optional
     steps:
       - name: Check for the API key
         id: key
@@ -39,27 +40,29 @@ jobs:
           cache-dependency-path: .github/cloud-requirements.txt
       - if: steps.key.outputs.ok == 'yes'
         run: pip install -r .github/cloud-requirements.txt
-      - name: Restore saved lines
+      - name: Restore saved lines (plus box scores, injury reports and model output for the alerts)
         if: steps.key.outputs.ok == 'yes'
         run: |
+          if git fetch --depth=1 origin cloud-data 2>/dev/null; then
+            git archive FETCH_HEAD data/raw data/injury_reports data/dists | tar -x || true
+          fi
           if git fetch --depth=1 origin lines-data 2>/dev/null; then
             git archive FETCH_HEAD | tar -x
             python src/lines_vault.py unpack
           fi
-      - name: Poll lines
+      - name: Poll lines (saving every 5 minutes so the dashboard sees stale lines while they last)
         if: steps.key.outputs.ok == 'yes'
-        run: python src/line_logger.py run --minutes 40
+        run: |
+          python src/line_logger.py run --minutes 40 &
+          pid=$!
+          while kill -0 "$pid" 2>/dev/null; do
+            for i in $(seq 20); do sleep 15; kill -0 "$pid" 2>/dev/null || break; done
+            kill -0 "$pid" 2>/dev/null && { bash .github/save_lines.sh || echo "save skipped"; }
+          done
+          wait "$pid"
       - name: Save lines (encrypted)
         if: always() && steps.key.outputs.ok == 'yes'
-        run: |
-          python src/lines_vault.py pack
-          [ -d vault ] || exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          export GIT_INDEX_FILE="$RUNNER_TEMP/lines-index"
-          git add -f vault
-          commit=$(git commit-tree "$(git write-tree)" -m "Line logger $(date -u +%F' '%H:%M)")
-          git push -f -q origin "$commit:refs/heads/lines-data"
+        run: bash .github/save_lines.sh
       - name: Wait, then start the next run
         if: always() && steps.key.outputs.ok == 'yes'
         env:

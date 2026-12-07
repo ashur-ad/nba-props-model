@@ -77,3 +77,72 @@ v1 went 20 for 46 (43.5%). That's too few picks to judge, and most came from one
 The 55% threshold, the break-evens and the stop rules don't change. The report shows v2 two ways:
 - **Since launch:** picks made from 2026-12-04 on. This is the real test.
 - **Replayed on earlier days:** v2's rules applied to the earlier data. Those days have no spread data, so rule 4 can't apply to them.
+
+## Combo arm (added 2026-12-05, before any combo line was logged)
+
+Combo props are points + rebounds + assists (PRA), points + rebounds (P+R), points + assists (P+A) and rebounds + assists (R+A). The research behind this arm is in `reports/NBA combo props and soft lines.md`.
+- Pinnacle posts PRA but not the three two-stat combos, so those have no sharp anchor.
+- Combos also concentrate minutes error, so they're the cleanest test of whether the minutes model knows something the lines don't.
+
+The arm is tracked as its own record. v1 and v2 don't change, and combo lines never enter them.
+
+**Data:**
+- The logger adds the four combo markets on its regular polls: every 10 minutes, every 5 in the last half hour, and on injury-report triggers.
+- The one-minute bursts after a sharp move stay points/rebounds/assists/threes only, to save credits. So lag (H1) isn't measured for combos.
+- Combo moves don't trigger bursts.
+
+**Prices:**
+- Same as v2: sharp books only (Pinnacle, BetOnline, FanDuel, DraftKings), with the power method used to remove the vig.
+- The model's combo distribution sums points, rebounds and assists along each simulated path. Every path shares one minutes draw, so the stats stay correlated.
+- The model is used only to shift across a line gap of 1 point or less.
+
+**Rules:** v2's rules 1 and 3–5 apply as written. Rule 2 is replaced:
+- 2c. FanDuel and DraftKings must both post the combo. Pinnacle is optional, because it doesn't post three of the four.
+- The 2-per-game cap counts combo picks separately from v2 picks.
+
+**Threshold:** 55% sharp fair probability, the same as v1 and v2. I won't tune it.
+
+**Primary metric:**
+- The sharp closing fair probability of the picked side at the app's line, averaged over picks.
+- It's reported with a game-clustered 90% bootstrap interval.
+- Hit rate is secondary.
+
+**Stop rules:**
+- **Early check:** after 4 weeks, if there are fewer than 100 graded combo picks, write up what there is and stop.
+- **Verdict:** at 300 graded combo picks, call the arm *promising* only if the lower 90% bound of the average closing fair probability is above 53.6%. Anything else is a null result.
+- The verdict comes at 300 picks, not on a hot streak.
+
+**Known weakness:** the combo distributions haven't yet passed a walk-forward calibration check. The 1-point shift limit keeps how much they move a price small, and that check is the next modeling task.
+
+## Correction: one pick per prop (2026-12-06)
+
+The pick code allowed the same player and stat on the same night to be picked more than once:
+- on both apps (Landry Shamet under 11.5 points on PrizePicks *and* Underdog), or
+- on both sides at different lines (Collin Gillespie over 4 and under 4.5 assists).
+
+That counted one outcome twice, or guaranteed a loss. From now on every arm (v1, v2, combo, v3) takes **one pick per player, stat and night**: the first one that qualifies. Earlier results are recounted the same way. This is a bookkeeping fix, not a new rule.
+
+## v3: overs only (added 2026-12-06, picks counted from 2026-12-07)
+
+**Why:** after 61 graded v1 picks, unders hit 15 of 44 (34%; game-clustered 90% interval 22–50%), while overs hit 10 of 17.
+- On under misses, the median player played 3.7 more minutes than his 10-game average. The minutes jumps the lines missed hurt unders and help overs.
+- I found this by looking at these same picks, so they're evidence for writing the rule, not for judging it. v3 is judged only on picks made from 2026-12-07 on.
+
+**Rules:**
+- v2's rules exactly. The combo arm's rule 2c applies to combo lines.
+- Only overs are taken.
+- The 2-per-game cap counts v3 picks on their own.
+- v1, v2 and the combo arm keep running unchanged next to it.
+
+**Threshold:** 55% sharp fair probability. I won't tune it.
+
+**Metrics:**
+- **Primary:** hit rate with a game-clustered 90% bootstrap interval.
+- **Secondary:** the sharp closing fair probability of the over at the app's line, which is CLV.
+
+**Stop rules:**
+- **Early check:** after 4 weeks, if there are fewer than 100 graded v3 picks, write up what there is and stop.
+- **Verdict:** at 300 graded v3 picks, call it *promising* only if the lower 90% bound of the hit rate is above 53.6% *and* average CLV is positive. Anything else is a null result.
+- There's no real money either way.
+
+**Not doing:** I won't add a second "unders when minutes aren't rising" arm now. If v3 shows something, that's the next pre-registered test, and it would get its own start date.

@@ -4,6 +4,9 @@ Implements the tests written down in docs/lag_study_plan.md before any data exis
   H1  lag:   after a sharp book consensus moves 1+, how long until the app follows
   H2  edge:  picks where the sharp fair probability at the app's line is >= 55%
   H3  model: hit rate when the model agrees vs disagrees (exploratory)
+  Combo arm: PRA/PR/PA/RA lines under the v2 rules with rule 2c (pre-registered 2026-12-05).
+  v3: v2 rules (2c for combos), overs only, counted from 2026-12-07 (pre-registered 2026-12-06).
+  H1, v1 and v2 use the single stats only, as they were registered.
 
 Writes data/lines/lag_report.md (kept local: it's built from odds data).
 
@@ -17,8 +20,9 @@ import pandas as pd
 from scipy.stats import binomtest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from line_logger import APPS, ET, OUT, SHARP  # noqa: E402
+from line_logger import APPS, ET, OUT, SHARP, SINGLE_STATS  # noqa: E402
 from market import implied, norm, power_devig  # noqa: E402
+from model import COMBOS  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 THRESH = 0.55
@@ -148,8 +152,10 @@ def fair_at(line, sharp_rows, pmf):
     return float(np.clip(ps + p_over_pmf(pmf, line) - p_over_pmf(pmf, Ls), 0.01, 0.99)), "shifted", abs(line - Ls)
 
 
-def picks(s, sh, pmfs, ctx=None):
-    """v1 picks, or v2 picks when `ctx` (pick_rules.Context) is given: same threshold, plus the v2 rules."""
+def picks(s, sh, pmfs, ctx=None, sides=("over", "under")):
+    """v1 picks, or v2 picks when `ctx` (pick_rules.Context) is given: same threshold, plus the v2 rules.
+    sides=("over",) is the v3 overs-only arm. One pick per player, stat and day: the first that qualifies,
+    on either app (the same prop on both apps, or both sides at different lines, isn't a second pick)."""
     import pick_rules as R
     sh_idx = sh.set_index(["event_id", "t", "stat", "player"]).sort_index()
     app = s[s.book.isin(APPS)].sort_values("t")
@@ -164,15 +170,16 @@ def picks(s, sh, pmfs, ctx=None):
         if np.isnan(p):
             continue
         side = "over" if p >= THRESH else "under" if p <= 1 - THRESH else None
-        if side is None or (r.day, r.player, r.stat, side, r.book) in taken:
+        if side not in sides or (r.day, r.player, r.stat) in taken:
             continue
         if ctx is not None:
             if per_game.get(r.event_id, 0) >= R.PER_GAME:
                 continue
-            if R.check(ctx, r.player, r.day, r.t, r.event_id, side, how, shift, sharp.book.unique()):
+            if R.check(ctx, r.player, r.day, r.t, r.event_id, side, how, shift, sharp.book.unique(),
+                       combo=r.stat in COMBOS):
                 continue  # fails now; may still qualify at a later poll
             per_game[r.event_id] = per_game.get(r.event_id, 0) + 1
-        taken.add((r.day, r.player, r.stat, side, r.book))
+        taken.add((r.day, r.player, r.stat))
         mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
         rows.append(dict(day=r.day, event_id=r.event_id, t=r.t, commence=r.commence, app=r.book, stat=r.stat,
                          player=r.player, line=r.line, side=side, p_side=p if side == "over" else 1 - p, how=how,
@@ -185,6 +192,8 @@ def grade(pk, s, sh, pmfs):
     logs = pd.concat([pd.read_parquet(f) for f in (ROOT / "data" / "raw").glob("player_logs_*.parquet")])
     logs["day"] = pd.to_datetime(logs.GAME_DATE).dt.strftime("%Y-%m-%d")
     logs["player"] = logs.PLAYER_NAME.map(norm)
+    for c, parts in COMBOS.items():
+        logs[c] = logs[list(parts)].sum(axis=1)
     box = logs.drop_duplicates(["day", "player"]).set_index(["day", "player"])
     res, final_line, close_p = [], [], []
     last = s.sort_values("t").groupby(["event_id", "book", "stat", "player"]).tail(1).set_index(
@@ -230,6 +239,7 @@ def summary_rows(d):
 
 
 V2_START = "2026-12-04"
+V3_START = "2026-12-07"   # v3 (overs only) was pre-registered on 2026-12-06
 
 
 def h2_section(pk, title, short=False):
@@ -268,15 +278,23 @@ def h2_section(pk, title, short=False):
 
 def main():
     ch, po = load()
-    s = states_at_polls(ch, po)
+    s_all = states_at_polls(ch, po)
+    s, s_combo = s_all[s_all.stat.isin(SINGLE_STATS)], s_all[~s_all.stat.isin(SINGLE_STATS)]
     sh, cons = sharp_table(s)
     lags = lag_events(s, cons)
     pmfs = model_pmfs()
     pk = picks(s, sh, pmfs)
     pk = grade(pk, s, sh, pmfs) if len(pk) else pk
     import pick_rules as R
-    pk2 = picks(s, sh, pmfs, ctx=R.Context())
+    ctx = R.Context()
+    pk2 = picks(s, sh, pmfs, ctx=ctx)
     pk2 = grade(pk2, s, sh, pmfs) if len(pk2) else pk2
+    sh_c, _ = sharp_table(s_combo) if len(s_combo) else (s_combo, None)
+    pkc = picks(s_combo, sh_c, pmfs, ctx=ctx) if len(sh_c) else pd.DataFrame()
+    pkc = grade(pkc, s_combo, sh_c, pmfs) if len(pkc) else pkc
+    sh_all, _ = sharp_table(s_all)
+    pk3 = picks(s_all, sh_all, pmfs, ctx=ctx, sides=("over",))
+    pk3 = grade(pk3, s_all, sh_all, pmfs) if len(pk3) else pk3
     days = sorted(ch.day.unique())
     L = [f"# Pick'em line-lag study: results so far\n",
          f"Data: {len(days)} day(s) ({days[0]} to {days[-1]}), {po.event_id.nunique()} games, {len(po):,} polls "
@@ -304,10 +322,21 @@ def main():
     L += h2_section(pk2, "## v2: same picks with game context (docs/lag_study_plan.md, v2 rules)")
     new = pk2[pk2.day >= V2_START] if len(pk2) else pk2
     L += h2_section(new, f"### v2 since launch ({V2_START}): the real test", short=True)
+    L += h2_section(pk3[pk3.day >= V3_START] if len(pk3) else pk3,
+                    f"## v3: overs only, since {V3_START} (docs/lag_study_plan.md, v3)")
+    L += h2_section(pk3, "### v3 rules replayed on earlier days (not evidence: the rule came from these days)",
+                    short=True)
+    L += h2_section(pkc, "## Combo arm: PRA, P+R, P+A, R+A (docs/lag_study_plan.md, combo arm)")
+    if len(pkc) and pkc.hit.notna().any():
+        g = pkc.dropna(subset=["hit", "close_p_side"])
+        L.append(f"Primary metric, average sharp closing fair probability of the picked side: "
+                 f"**{g.close_p_side.mean():.1%}** over {len(g)} graded picks (verdict at 300).\n")
     out = OUT / "lag_report.md"
     out.write_text("\n".join(L) + "\n")
     pk.to_parquet(OUT / "picks.parquet", index=False) if len(pk) else None
     pk2.to_parquet(OUT / "picks_v2.parquet", index=False) if len(pk2) else None
+    pkc.to_parquet(OUT / "picks_combo.parquet", index=False) if len(pkc) else None
+    pk3.to_parquet(OUT / "picks_v3.parquet", index=False) if len(pk3) else None
     lags.to_parquet(OUT / "lags.parquet", index=False) if len(lags) else None
     print("\n".join(L))
     print(f"\nsaved {out.relative_to(ROOT)}")

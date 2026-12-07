@@ -1,12 +1,13 @@
-"""Tonight's pick'em board: every PrizePicks/Underdog line priced by the sharp books and the model.
+"""Tonight's pick'em board: every pick'em app line (PrizePicks, Underdog, Pick6, Dabble, ParlayPlay) priced by the sharp books and the model.
 
 For each app line on a game that hasn't started:
   sharp_p   fair chance from the sharp books (power devig), at the app's exact line when a
             sharp book posts it, otherwise shifted to the app's line with the model's distribution
-  model_p   the model's own chance (points/rebounds/assists only)
+  model_p   the model's own chance (points/rebounds/assists and their combos; not threes)
   combo_p   the two blended in log-odds with the weight the backtest found (7% model), the v1 number
   why       reasons the line fails the v2 rules (src/pick_rules.py); empty means it passes.
-            v2 uses sharp_p alone and keeps at most 2 picks per game.
+            v2 uses sharp_p alone and keeps at most 2 picks per game. Combo lines (PRA, PR, PA, RA)
+            follow the combo arm's rules and get their own 2 per game.
 Then it builds the best entry for a chosen payout: the top picks from different games.
 
 Used by the dashboard (app.py). Data comes from src/line_logger.py, either running on this
@@ -22,13 +23,16 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lag_study import fair_at, model_pmfs, p_over_pmf  # noqa: E402
-from line_logger import APPS, ET, OUT, SHARP  # noqa: E402
+from line_logger import BOARD_APPS, ET, OUT, SHARP  # noqa: E402
+from model import COMBOS  # noqa: E402
 from market import implied, power_devig  # noqa: E402
 import pick_rules as R  # noqa: E402
 
 MODEL_W = 0.07   # blend weight on the model, from the market backtest (reports/market_summary.md)
-APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog"}
-STAT_WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists", "FG3M": "threes"}
+APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog", "pick6": "DraftKings Pick6",
+            "dabble_us_dfs": "Dabble", "parlayplay": "ParlayPlay"}
+STAT_WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists", "FG3M": "threes",
+             "PRA": "pts+reb+ast", "PR": "pts+reb", "PA": "pts+ast", "RA": "reb+ast"}
 # all-or-nothing payouts. Underdog's come from its help center snippets (unconfirmed, check the app);
 # PrizePicks' Power payouts are from its Sept 2026 article, but real-money PrizePicks may be peer-to-peer.
 ENTRIES = {
@@ -45,7 +49,7 @@ def breakeven(n, mult):
     return mult ** (-1 / n)
 
 
-def refresh(max_age_min=10):
+def refresh(max_age_min=5):
     """Pull the cloud logger's data if nothing local has been written lately. Returns a note."""
     files = sorted(OUT.glob("changes_*.parquet"))
     age = (time.time() - files[-1].stat().st_mtime) / 60 if files else 1e9
@@ -92,7 +96,7 @@ def board(ctx=None):
     sh_idx = sh.set_index(["event_id", "stat", "player"]).sort_index()
     pmfs = model_pmfs()
     rows = []
-    for r in last[last.book.isin(APPS)].itertuples(index=False):
+    for r in last[last.book.isin(BOARD_APPS)].itertuples(index=False):
         k = (r.event_id, r.stat, r.player)
         if k not in sh_idx.index:
             continue
@@ -104,7 +108,8 @@ def board(ctx=None):
         mp = p_over_pmf(pmf, r.line) if pmf is not None else np.nan
         combo = p if np.isnan(mp) else 1 / (1 + np.exp(-((1 - MODEL_W) * _logit(p) + MODEL_W * _logit(mp))))
         side = "over" if p >= 0.5 else "under"   # v2: the sharp books pick the side
-        why = R.check(ctx, r.player, r.day, now, r.event_id, side, how, shift, sharp.book.unique())
+        why = R.check(ctx, r.player, r.day, now, r.event_id, side, how, shift, sharp.book.unique(),
+                      combo=r.stat in COMBOS)
         flip = (lambda x: x) if side == "over" else (lambda x: 1 - x)
         rows.append(dict(app=r.book, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
                          player=r.player.title(), stat=r.stat, line=r.line, side=side,
@@ -119,8 +124,15 @@ def board(ctx=None):
 
 
 def v2(b):
-    """Lines that pass the v2 rules, best 2 per game."""
-    ok = b[b.why == ""]
+    """Lines that pass the v2 rules (combo arm rules for combos), best 2 per game in each arm.
+    One line per player and stat: the best-priced, so the board never takes both sides or the same prop twice."""
+    ok = b[b.why == ""].drop_duplicates(["event_id", "player", "stat"])
+    return ok.groupby([ok.event_id, ok.stat.isin(COMBOS)], sort=False).head(R.PER_GAME)
+
+
+def v3(b):
+    """The overs-only test (pre-registered 2026-12-06): v2's rules, overs only, best 2 per game."""
+    ok = b[(b.why == "") & (b.side == "over")].drop_duplicates(["event_id", "player", "stat"])
     return ok.groupby("event_id", sort=False).head(R.PER_GAME)
 
 

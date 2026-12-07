@@ -25,7 +25,7 @@ import requests
 
 import features as F
 from market import decimal, implied, norm
-from model import STATS, PropModel
+from model import COMBOS, STATS, PropModel
 from pull_odds import api_key
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -43,6 +43,7 @@ SEASON = current_season()
 LOG = ROOT / "forecasts" / "forecast_log.csv"
 DISTS = ROOT / "data" / "dists"           # full simulated distributions, for the app's charts
 STATUS = ROOT / "data" / "status.json"     # last run time and API credits, for the app
+PMF_MAX = 130                              # top of the saved distributions (big PRA nights pass 80)
 ODDS = "https://api.the-odds-api.com/v4/sports/basketball_nba"
 ALL_MARKETS = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST"}
 LOG_COLS = ["generated_at_et", "GAME_ID", "TIP_ET", "MATCHUP", "PLAYER", "STATUS", "STAT", "proj_min", "mean",
@@ -185,8 +186,12 @@ def run(no_odds: bool = False, within: int | None = None, skip_done: bool = Fals
 
     # store each player's simulated distribution so the app can draw it
     DISTS.mkdir(parents=True, exist_ok=True)
-    pmf = pd.DataFrame({"PLAYER": proj.PLAYER, "GAME_ID": proj.GAME_ID, "STAT": proj.STAT,
-                        "pmf": [np.bincount(np.clip(x, 0, 80), minlength=81) / len(x) for x in proj._sims]})
+    # (combos too, for pricing app combo lines; they stay out of the forecast log, which has no combo lines)
+    combo = [dict(PLAYER=r.PLAYER_NAME, GAME_ID=r.GAME_ID, STAT=c, _sims=sims[c][i])
+             for i, r in enumerate(today.itertuples()) for c in COMBOS]
+    d = pd.concat([proj[["PLAYER", "GAME_ID", "STAT", "_sims"]], pd.DataFrame(combo)], ignore_index=True)
+    pmf = pd.DataFrame({"PLAYER": d.PLAYER, "GAME_ID": d.GAME_ID, "STAT": d.STAT,
+                        "pmf": [np.bincount(np.clip(x, 0, PMF_MAX), minlength=PMF_MAX + 1) / len(x) for x in d._sims]})
     pmf_path = DISTS / f"{day}.parquet"
     if pmf_path.exists():
         old = pd.read_parquet(pmf_path)

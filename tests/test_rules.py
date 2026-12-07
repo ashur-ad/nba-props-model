@@ -67,3 +67,13 @@ def test_blowout_rules():
     assert _check(ctx, "bench guy", "under")
     assert _check(ctx, "star guy", "over")
     assert _check(ctx, "star guy", "under") == []
+
+
+def test_combo_arm_needs_fanduel_and_draftkings_not_pinnacle():
+    ctx = _ctx()
+    ok = R.check(ctx, "bench guy", DAY, T, "e1", "under", "exact", 0.0, ("fanduel", "draftkings"), combo=True)
+    assert ok == []
+    assert R.check(ctx, "bench guy", DAY, T, "e1", "under", "exact", 0.0, ("pinnacle", "fanduel"), combo=True)
+    # the other rules still apply to combos
+    ctx = _ctx(statuses=[("teammate", "Out")])
+    assert R.check(ctx, "bench guy", DAY, T, "e1", "under", "exact", 0.0, ("fanduel", "draftkings"), combo=True)

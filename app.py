@@ -157,7 +157,8 @@ def board_card(r, col):
 
 
 with tab_picks:
-    b, updated, note = _board(datetime.now(ET).strftime("%H:%M")[:4])  # cache key changes every 10 min
+    _now = datetime.now(ET)
+    b, updated, note = _board(f"{_now:%H}:{_now.minute // 5}")  # cache key changes every 5 min
     st.caption("Research tool, not a picks service. These probabilities come from the sharp sportsbooks' odds "
                "with their cut removed. Whether they actually beat the apps is what the lag study is testing. "
                "Fixed-payout pick'em isn't offered in California.")
@@ -174,9 +175,38 @@ with tab_picks:
         strict = st.toggle("Strict picks (v2)", value=True,
                            help="Sharp books only, Pinnacle plus one more must post it, no unders when a rotation "
                                 "teammate is out, no picks on questionable players, blowout checks, at most 2 per "
-                                "game. Off = the v1 board: every line, with 7% model blended in.")
+                                "game. Combos (pts+reb+ast etc.) need FanDuel + DraftKings instead of Pinnacle "
+                                "and get their own 2 per game. Off = the v1 board: every line, with 7% model "
+                                "blended in.")
+        overs = st.toggle("Overs only (v3 test)", value=False, disabled=not strict,
+                          help="v2's rules, overs only. Unders went 15 for 44 in the first 61 graded picks, "
+                               "mostly on players whose minutes jumped. Being tested from Dec 7; not proven.")
         col = "sharp_p" if strict else "combo_p"
-        pool = PB.v2(b) if strict else b
+        pool = (PB.v3(b) if overs else PB.v2(b)) if strict else b
+
+        # one ranked list across every app: the single best bet is the top row
+        top = pool.sort_values(col, ascending=False).drop_duplicates(["player", "stat"]).head(10)
+        with st.container(border=True):
+            st.markdown("#### Best bets right now, all apps")
+            if top.empty:
+                st.write("Nothing passes the rules right now. Stale lines usually show up within 3 hours of tip "
+                         "and last minutes, so check back closer to game time.")
+            else:
+                r = top.iloc[0]
+                st.markdown(f"**#1: {r.player} {'MORE' if r.side == 'over' else 'LESS'} {r.line:g} "
+                            f"{PB.STAT_WORD[r.stat]}** on {PB.APP_NAME[r.app]} · **{r[col]:.0%}** to hit · "
+                            f":gray[{r.game}, {r.tip_label}]")
+                t = top.assign(pick=[f"{'More' if x.side == 'over' else 'Less'} {x.line:g} {PB.STAT_WORD[x.stat]}"
+                                     for x in top.itertuples()], app=top.app.map(PB.APP_NAME))
+                st.dataframe(t[["player", "pick", "app", col, "game", "tip_label"]], hide_index=True,
+                             use_container_width=True, column_config={
+                                 col: st.column_config.ProgressColumn("Chance it hits", format="percent",
+                                                                      min_value=0.5, max_value=0.7),
+                                 "player": "Player", "pick": "Pick", "app": "App", "game": "Game",
+                                 "tip_label": "Tip"})
+                st.caption("Ranked by the sharp books' fair chance at that app's line. Each pick needs about "
+                           "54–58% to beat the payout. These are paper picks: lines this far off the sharp "
+                           "books get fixed within minutes.")
         c1, c2 = st.columns([2, 1])
         entry = c1.selectbox("Entry type", list(PB.ENTRIES), index=1,
                              help="Payouts are what each app lists for an all-or-nothing entry. Check the app: "
@@ -203,15 +233,18 @@ with tab_picks:
                                "don't rise and fall together.")
 
         f1, f2, f3 = st.columns([1, 1, 1])
-        which = f1.segmented_control("App", ["Both", "Underdog", "PrizePicks"], default="Both")
-        stat_f = f2.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists", "Threes"], default="All")
+        which = f1.selectbox("App", ["All apps", *PB.APP_NAME.values()])
+        stat_f = f2.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists", "Threes", "Combos"],
+                                      default="All")
         exact = f3.toggle("Only lines a sharp book also posts", value=False,
                           help="Skips the estimated ones, which lean on the model")
         v = pool[pool[col] >= be]
-        if which and which != "Both":
-            v = v[v.app == which.lower()]
+        if which and which != "All apps":
+            v = v[v.app.map(PB.APP_NAME) == which]
         if stat_f and stat_f != "All":
-            v = v[v.stat == {"Points": "PTS", "Rebounds": "REB", "Assists": "AST", "Threes": "FG3M"}[stat_f]]
+            codes = {"Points": ["PTS"], "Rebounds": ["REB"], "Assists": ["AST"], "Threes": ["FG3M"],
+                     "Combos": ["PRA", "PR", "PA", "RA"]}[stat_f]
+            v = v[v.stat.isin(codes)]
         if exact:
             v = v[v.how == "exact"]
         st.markdown(f"#### Lines above {be:.1%} ({len(v)})")
@@ -226,7 +259,8 @@ with tab_picks:
         if strict:
             out = b[b.why != ""]
             capped = len(b) - len(out) - len(pool)
-            with st.expander(f"Left out by the v2 rules ({len(out)}, plus {capped} over the 2-per-game cap)"):
+            rest = "unders, repeats or over the 2-per-game cap" if overs else "repeats or over the 2-per-game cap"
+            with st.expander(f"Left out by the v2 rules ({len(out)}, plus {capped} {rest})"):
                 t = out[["player", "stat", "line", "side", "sharp_p", "why", "game"]].copy()
                 st.dataframe(t, hide_index=True, use_container_width=True, column_config={
                     "sharp_p": st.column_config.NumberColumn("Sharp books", format="%.3f"),
@@ -247,7 +281,9 @@ with tab_picks:
         st.markdown("#### Paper track record")
         st.caption("Picks get graded the morning after, once box scores are in (`src/lag_study.py`). "
                    "Tiny samples swing a lot: it takes a few thousand picks to tell 55% from 53.6%.")
-        for label, name, since in [("v2, since it started Dec 4", "picks_v2.parquet", "2026-12-04"),
+        for label, name, since in [("v3 overs only, since it started Dec 7", "picks_v3.parquet", "2026-12-07"),
+                                   ("Combo arm (PRA, P+R, P+A, R+A)", "picks_combo.parquet", None),
+                                   ("v2, since it started Dec 4", "picks_v2.parquet", "2026-12-04"),
                                    ("v2 rules replayed on earlier days too", "picks_v2.parquet", None),
                                    ("v1 (every stale line)", "picks.parquet", None)]:
             rec = _paper_record(name)
@@ -355,6 +391,12 @@ with tab_simple:
         v = v.assign(absgap=v.gap.abs()).sort_values("absgap", ascending=False)
 
         st.subheader("Biggest model-vs-books disagreements")
+        if SETTLED.exists():
+            _d = pd.read_csv(SETTLED).dropna(subset=["model_right"]).assign(absgap=lambda x: x.gap.abs())
+            _t = _d.sort_values("absgap", ascending=False).groupby(_d.generated_at_et.str[:10]).head(10)
+            st.warning(f"These are your model's leans, not bets. The sportsbooks have been right more often: each "
+                       f"day's top 10 leans have gone {int(_t.model_right.sum())} of {len(_t)} "
+                       f"({_t.model_right.mean():.0%}). For picks, use the Best picks tonight tab.")
         if v.empty:
             nxt = upcoming[~upcoming.game.isin(lined.game)]
             st.info("No lines yet for the games coming up. "

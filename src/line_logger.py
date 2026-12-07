@@ -1,10 +1,12 @@
 """Log pick'em app lines next to sharp sportsbook lines, fast enough to see lag.
 
-One call to The Odds API (4 credits: 4 markets, 10 books counted as one region)
-returns PrizePicks, Underdog and the sportsbooks together. For each game in the
+One call to The Odds API (1 credit per market, 10 books counted as one region)
+returns PrizePicks, Underdog and the sportsbooks together. Regular polls ask for the four
+single stats plus the four combos (PRA, P+R, P+A, R+A: 8 credits); the one-minute bursts ask
+for the single stats only (4 credits), since lag is only studied there. For each game in the
 3 hours before tip it polls every 10 minutes (5 in the last half hour), and
 switches a game to every minute for 10 minutes when:
-  * a sharp book moves a line by 1+ or adds/pulls a player, or
+  * a sharp book moves a single-stat line by 1+ or adds/pulls a player, or
   * a new official injury report changes someone's status in that game.
 
 Only changes are stored (data/lines/changes_DAY.parquet) plus a log of every poll
@@ -40,10 +42,17 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data" / "lines"
 ET = ZoneInfo("America/New_York")
 API = "https://api.the-odds-api.com/v4/sports/basketball_nba"
-APPS = ["prizepicks", "underdog"]
+APPS = ["prizepicks", "underdog"]          # the apps the pre-registered study tests (docs/lag_study_plan.md)
+MORE_APPS = ["pick6", "dabble_us_dfs", "parlayplay"]   # board only (added 2026-12-07; Sleeper and Betr aren't in
+                                                       # The Odds API)
+BOARD_APPS = APPS + MORE_APPS
 SHARP = ["pinnacle", "betonlineag", "fanduel", "draftkings"]
-BOOKS = APPS + SHARP + ["betmgm", "williamhill_us", "espnbet", "fliff"]  # 10 books = 1 region of cost
-MARKETS = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST", "player_threes": "FG3M"}
+BOOKS = BOARD_APPS + SHARP + ["betmgm"]      # 10 books = 1 region of cost
+SINGLE_MARKETS = {"player_points": "PTS", "player_rebounds": "REB", "player_assists": "AST", "player_threes": "FG3M"}
+COMBO_MARKETS = {"player_points_rebounds_assists": "PRA", "player_points_rebounds": "PR",
+                 "player_points_assists": "PA", "player_rebounds_assists": "RA"}   # combo arm, lag_study_plan.md
+MARKETS = {**SINGLE_MARKETS, **COMBO_MARKETS}
+SINGLE_STATS = set(SINGLE_MARKETS.values())
 WINDOW_H = 3            # start polling this many hours before tip
 BASE_MIN, LATE_MIN = 10, 5
 BURST_MIN, BURST_LEN = 1, 10
@@ -52,6 +61,13 @@ FLOOR = int(os.environ.get("LINES_FLOOR", 5000))           # never go below this
 KEY = ["event_id", "book", "stat", "player"]
 GAME_BOOKS = ["pinnacle", "fanduel", "draftkings", "betonlineag"]
 GAMES_MIN = 30          # how often to refresh spreads and totals
+
+
+def save(df, f):
+    """Write a parquet atomically, so the cloud job's every-5-minute save never packs a half-written file."""
+    tmp = f.with_name(f.name + ".tmp")
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, f)
 
 
 def now_utc():
@@ -88,17 +104,17 @@ class Store:
         f = OUT / f"{kind}_{self.day}.parquet"
         old = pd.read_parquet(f) if f.exists() else None
         OUT.mkdir(parents=True, exist_ok=True)
-        pd.concat([old, df], ignore_index=True).to_parquet(f, index=False)
+        save(pd.concat([old, df], ignore_index=True), f)
 
     def flush(self):
         OUT.mkdir(parents=True, exist_ok=True)
         if self.new_changes:
             self.changes = pd.concat([self.changes, pd.DataFrame(self.new_changes)], ignore_index=True)
-            self.changes.to_parquet(self.cf, index=False)
+            save(self.changes, self.cf)
             self.new_changes = []
         if self.new_polls:
             self.polls = pd.concat([self.polls, pd.DataFrame(self.new_polls)], ignore_index=True)
-            self.polls.to_parquet(self.pf, index=False)
+            save(self.polls, self.pf)
             self.new_polls = []
 
 
@@ -121,8 +137,11 @@ def parse(js, polled_at):
     return out
 
 
-def record(store, ev, df, polled_at):
-    """Store changes vs last known state. Returns True if a sharp book moved 1+ or added/pulled a player."""
+def record(store, ev, df, polled_at, stats=None):
+    """Store changes vs last known state. Returns True if a sharp book moved a single-stat line 1+ or
+    added/pulled a player. stats: the stat codes this poll asked for (default all), so a burst poll
+    without combos doesn't read as every combo being pulled."""
+    stats = set(MARKETS.values()) if stats is None else set(stats)
     eid, trigger = ev["id"], False
     seen = set()
     for r in df.itertuples(index=False):
@@ -132,7 +151,7 @@ def record(store, ev, df, polled_at):
         prev = store.state.get(k)
         if prev is None or any(not (a == b or (pd.isna(a) and pd.isna(b))) for a, b in zip(prev, cur)):
             # a sharp book moving 1+ or re-posting a pulled player counts as news (a first sighting doesn't)
-            if r.book in SHARP and prev is not None and r.line is not None and (
+            if r.book in SHARP and r.stat in SINGLE_STATS and prev is not None and r.line is not None and (
                     pd.isna(prev[0]) or abs(r.line - prev[0]) >= 1):
                 trigger = True
             store.state[k] = cur
@@ -142,8 +161,8 @@ def record(store, ev, df, polled_at):
                                           book_update=r.book_update))
     # props that vanished since last poll (player pulled or line taken down)
     for k, prev in list(store.state.items()):
-        if k[0] == eid and k not in seen and not pd.isna(prev[0]):
-            if k[1] in SHARP:
+        if k[0] == eid and k[2] in stats and k not in seen and not pd.isna(prev[0]):
+            if k[1] in SHARP and k[2] in SINGLE_STATS:
                 trigger = True
             store.state[k] = (np.nan, np.nan, np.nan)
             store.new_changes.append(dict(polled_at=polled_at, event_id=eid, commence=ev["commence_time"],
@@ -250,26 +269,29 @@ def run(minutes: float, once: bool = False):
             store.new_polls.append(dict(polled_at=t, event_id="games", reason="games", credits=cost, ok=ok, books=""))
             used += cost
             games_at = t
+        polled = False
         for e, tip in live:
             eid = e["id"]
             if not once and next_poll.get(eid, t) > t:
                 continue
             if used >= DAILY_CAP * 1.3 or (left is not None and left < FLOOR):
                 break
+            why = reason.pop(eid, "burst" if burst_until.get(eid, t) > t else "base")
+            mk = SINGLE_MARKETS if why == "burst" else MARKETS
             r = requests.get(f"{API}/events/{eid}/odds", timeout=30, params={
-                "apiKey": key, "bookmakers": ",".join(BOOKS), "markets": ",".join(MARKETS), "oddsFormat": "american"})
+                "apiKey": key, "bookmakers": ",".join(BOOKS), "markets": ",".join(mk), "oddsFormat": "american"})
             cost = int(r.headers.get("x-requests-last", 0) or 0)
             left = int(r.headers.get("x-requests-remaining", 0) or 0)
             polled_at = now_utc()
-            why = reason.pop(eid, "burst" if burst_until.get(eid, t) > t else "base")
             if r.status_code != 200:
                 print(f"  HTTP {r.status_code} for {e['away_team']} @ {e['home_team']}", flush=True)
                 store.new_polls.append(dict(polled_at=polled_at, event_id=eid, reason=why, credits=cost, ok=False, books=""))
                 next_poll[eid] = t + timedelta(minutes=BASE_MIN)
                 continue
             js = r.json()
+            polled = True
             df = parse(js, polled_at)
-            moved = record(store, e, df, polled_at)
+            moved = record(store, e, df, polled_at, mk.values())
             store.new_polls.append(dict(polled_at=polled_at, event_id=eid, reason=why, credits=cost, ok=True,
                                         books=",".join(sorted(df.book.unique())) if len(df) else ""))
             used += cost
@@ -282,6 +304,14 @@ def run(minutes: float, once: bool = False):
                 gap = LATE_MIN if tip - t <= timedelta(minutes=30) else BASE_MIN
             next_poll[eid] = t + timedelta(minutes=gap)
         store.flush()
+        if polled:
+            try:
+                import alerts
+                n = alerts.check(store.day)
+                if n:
+                    print(f"  sent {n} phone alert(s)", flush=True)
+            except Exception as exc:  # an alert problem must never stop the logging
+                print(f"  alerts skipped: {exc!r}", flush=True)
         if once or time.monotonic() - start > 60 * minutes:
             break
         if store.credits_today() >= DAILY_CAP * 1.3:

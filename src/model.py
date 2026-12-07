@@ -10,7 +10,7 @@ Structure (fit only on games before the prediction date):
      for opponent defense, pace, home, rest and teammates who are out.
   4. Noise: negative binomial with a dispersion fit per stat.
 Simulation draws minutes once per path and reuses it for all three stats, so
-PTS, REB and AST stay correlated (needed later for PRA and combo props).
+PTS, REB and AST stay correlated, and sums them per path for the combos (PRA, PR, PA, RA).
 """
 from sklearn.ensemble import HistGradientBoostingRegressor
 import numpy as np
@@ -18,6 +18,8 @@ import pandas as pd
 from sklearn.linear_model import PoissonRegressor
 
 STATS = ["PTS", "REB", "AST"]
+# combo props: summed along each simulated path, so they keep the shared-minutes correlation
+COMBOS = {"PRA": ("PTS", "REB", "AST"), "PR": ("PTS", "REB"), "PA": ("PTS", "AST"), "RA": ("REB", "AST")}
 MIN_FEATS = ["F_MIN_EW5", "F_MIN_EW15", "F_MIN_LAST", "F_MIN_SD", "F_PLAY_RATE10",
              "F_PLAYED_LAST", "F_DNP_STREAK", "F_N_GAMES", "F_DAYS_SINCE", "F_B2B",
              "F_TM_OUT_MIN_IR", "F_TM_NEW_OUT_MIN_IR", "F_OWN_P_OUT", "F_OWN_QUESTIONABLE",
@@ -97,4 +99,6 @@ class PropModel:
             r = self.r[s]
             lam = rng.gamma(shape=r, scale=np.maximum(mu, 1e-9) / r)  # gamma-Poisson = NB
             out[s] = rng.poisson(lam)
+        for c, parts in COMBOS.items():
+            out[c] = sum(out[s] for s in parts)
         return out

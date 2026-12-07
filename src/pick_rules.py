@@ -8,6 +8,10 @@ Written down in docs/lag_study_plan.md ("v2 rules") before testing them:
   4. sharp spread 10+ -> no unders on bench players (<24 min), no overs on starters (30+ min)
   5. at most 2 picks per game (applied by the caller, earliest first)
 
+Combo arm (PRA, PR, PA, RA; "Combo arm" in the plan doc): the same rules, except rule 2 becomes
+  2c. FanDuel and DraftKings must both post it (Pinnacle doesn't post the two-stat combos)
+and its 2-per-game cap is counted apart from v2's.
+
 Context is always "as of" the pick time: the last injury report and spread posted before it.
 """
 import re
@@ -102,11 +106,15 @@ class Context:
         return g[g.polled_at == g.polled_at.max()].spread_home.median()
 
 
-def check(ctx, player, day, t, event_id, side, how, shift, sharp_books):
-    """Reasons a candidate fails the v2 rules (empty list = it passes rules 2-4)."""
+def check(ctx, player, day, t, event_id, side, how, shift, sharp_books, combo=False):
+    """Reasons a candidate fails the v2 rules (empty list = it passes rules 2-4).
+    combo=True applies the combo arm's rule 2c in place of rule 2."""
     why = []
     books = set(sharp_books)
-    if "pinnacle" not in books or len(books) < 2:
+    if combo:
+        if not {"fanduel", "draftkings"} <= books:
+            why.append("needs FanDuel + DraftKings")
+    elif "pinnacle" not in books or len(books) < 2:
         why.append("needs Pinnacle + another sharp book")
     if how == "shifted" and shift > MAX_SHIFT:
         why.append(f"app line {shift:g} pts from the sharp books")
