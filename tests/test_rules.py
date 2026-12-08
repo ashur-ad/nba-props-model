@@ -77,3 +77,9 @@ def test_combo_arm_needs_fanduel_and_draftkings_not_pinnacle():
     # the other rules still apply to combos
     ctx = _ctx(statuses=[("teammate", "Out")])
     assert R.check(ctx, "bench guy", DAY, T, "e1", "under", "exact", 0.0, ("fanduel", "draftkings"), combo=True)
+
+
+def test_priced_apps_must_beat_their_own_price():
+    import pickem_board as PB
+    assert {"prizepicks", "underdog", "pick6"} == PB.FLAT_APPS
+    assert "parlayplay" not in PB.FLAT_APPS and "dabble_us_dfs" not in PB.FLAT_APPS

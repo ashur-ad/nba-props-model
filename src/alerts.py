@@ -1,4 +1,5 @@
-"""Phone alerts: after each poll, send any new pick that passes the v2 rules (combo rules for combos).
+"""Phone alerts: after each poll, send any new pick that passes the v2 rules (combo rules for combos)
+on a fixed-payout app (PrizePicks, Underdog, Pick6).
 
 Notifications go through ntfy (https://ntfy.sh): install the ntfy app, subscribe to your topic, and set
 NTFY_TOPIC (a long random name, since anyone who knows it can read the topic) in .env, and as the
@@ -26,6 +27,7 @@ from line_logger import OUT, save  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 PT = ZoneInfo("America/Los_Angeles")
 KEY = ["event_id", "app", "player", "stat", "line", "side"]
+SAME = ["event_id", "player", "stat", "line", "side"]   # one alert per pick, whichever app has it
 
 
 def topic():
@@ -52,19 +54,29 @@ def new_picks(b, sent):
     """Rows of the board that pass the rules, clear the 55% threshold and haven't been sent yet."""
     if b.empty:
         return b
-    ok = PB.v2(b)
+    # fixed-payout apps only: Dabble's and ParlayPlay's per-pick prices aren't verified yet (see pickem_board)
+    cand = b[b.app.isin(PB.FLAT_APPS)]
+    ok = PB.v2(cand)
     ok = ok[ok.sharp_p >= R.THRESH]
     if len(sent):
-        seen = set(map(tuple, sent[KEY].astype(str).to_numpy()))
-        ok = ok[[tuple(map(str, k)) not in seen for k in ok[KEY].to_numpy()]]
-    return ok
+        seen = set(map(tuple, sent[SAME].astype(str).to_numpy()))
+        ok = ok[[tuple(map(str, k)) not in seen for k in ok[SAME].to_numpy()]]
+    # the same pick on several apps is one alert, naming every app that has it at that line
+    passing = cand[cand.why == ""]
+    names = {}
+    for k, a in zip(map(tuple, passing[SAME].astype(str).to_numpy()), passing.app):
+        names.setdefault(k, []).append(PB.APP_NAME.get(a, a))
+    return ok.assign(app_list=[", ".join(dict.fromkeys(names.get(tuple(map(str, k)), [])))
+                               for k in ok[SAME].to_numpy()])
 
 
 def message(r):
     side = "MORE" if r.side == "over" else "LESS"
     tip = pd.Timestamp(r.tip).tz_convert(PT).strftime("%-I:%M %p PT")
     title = f"{side} {r.line:g} {PB.STAT_WORD[r.stat]} - {r.player}"
-    body = (f"{PB.APP_NAME.get(r.app, r.app)} · {r.sharp_p:.0%} to hit · {r.game}, tips {tip}\n"
+    where = getattr(r, "app_list", PB.APP_NAME.get(r.app, r.app))
+    price = "" if pd.isna(getattr(r, "app_p", float("nan"))) else f" (app's price {r.app_p:.0%})"
+    body = (f"{where} · {r.sharp_p:.0%} to hit{price} · {r.game}, tips {tip}\n"
             f"Sharp books: {r.sharp_lines}\n"
             + ("Heads up: unders have lost more than they've won so far (v3 tests overs only).\n"
                if r.side == "under" else "")

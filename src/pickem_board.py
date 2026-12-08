@@ -29,6 +29,10 @@ from market import implied, power_devig  # noqa: E402
 import pick_rules as R  # noqa: E402
 
 MODEL_W = 0.07   # blend weight on the model, from the market backtest (reports/market_summary.md)
+# Apps with one payout for every pick: the feed shows a placeholder price (-137), so beating the entry's
+# break-even is the edge. Dabble and ParlayPlay instead price each pick, so a pick only has an edge when
+# the sharp books' chance beats the app's own price (app_p, which includes its cut).
+FLAT_APPS = {"prizepicks", "underdog", "pick6"}
 APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog", "pick6": "DraftKings Pick6",
             "dabble_us_dfs": "Dabble", "parlayplay": "ParlayPlay"}
 STAT_WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists", "FG3M": "threes",
@@ -111,7 +115,15 @@ def board(ctx=None):
         why = R.check(ctx, r.player, r.day, now, r.event_id, side, how, shift, sharp.book.unique(),
                       combo=r.stat in COMBOS)
         flip = (lambda x: x) if side == "over" else (lambda x: 1 - x)
-        rows.append(dict(app=r.book, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
+        app_p = np.nan
+        if r.book not in FLAT_APPS:
+            price = r.over if side == "over" else r.under
+            app_p = float(implied(price)) if not pd.isna(price) else np.nan
+            if np.isnan(app_p):
+                why.append("the app shows no price for this side")
+            elif flip(p) <= app_p:
+                why.append(f"the app's price ({app_p:.0%}) already covers it")
+        rows.append(dict(app=r.book, app_p=app_p, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
                          player=r.player.title(), stat=r.stat, line=r.line, side=side,
                          sharp_p=flip(p), model_p=flip(mp) if not np.isnan(mp) else np.nan, combo_p=flip(combo),
                          how=how, shift=shift, books=int(sharp.book.nunique()), why="; ".join(why),

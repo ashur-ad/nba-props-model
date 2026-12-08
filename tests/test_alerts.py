@@ -38,3 +38,15 @@ def test_no_topic_means_no_alerts(monkeypatch, tmp_path):
     monkeypatch.delenv("NTFY_TOPIC", raising=False)
     monkeypatch.setattr(A, "ROOT", tmp_path)
     assert A.check("2026-12-07") == 0
+
+
+def test_same_pick_on_two_apps_is_one_alert():
+    b = _board()
+    two = pd.concat([b, b[b.player == "A One"].assign(app="underdog")])
+    out = A.new_picks(two, pd.DataFrame(columns=A.KEY))
+    a = out[out.player == "A One"]
+    assert len(a) == 1 and a.app_list.iloc[0] == "PrizePicks, Underdog"
+    # priced apps (Dabble) never alert
+    assert A.new_picks(b.assign(app="dabble_us_dfs"), pd.DataFrame(columns=A.KEY)).empty
+    # and once sent from one app, it isn't sent again from the other
+    assert A.new_picks(two, out[A.KEY]).empty
