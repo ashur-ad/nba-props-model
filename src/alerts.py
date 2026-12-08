@@ -1,5 +1,8 @@
 """Phone alerts: after each poll, send any new pick that passes the v2 rules (combo rules for combos)
-on a fixed-payout app (PrizePicks, Underdog, Pick6).
+on a fixed-payout app (PrizePicks, Underdog, Pick6) right after a sharp move: the sharp books' consensus
+line changed in the last 20 minutes and the app is still on the old number (pickem_board's `move`).
+Ordinary lines that merely sit off the sharp books don't alert: on Dec 7 they were most of the alerts,
+and the stale-line picks they resemble have hit 41% so far.
 
 Notifications go through ntfy (https://ntfy.sh): install the ntfy app, subscribe to your topic, and set
 NTFY_TOPIC (a long random name, since anyone who knows it can read the topic) in .env, and as the
@@ -57,7 +60,7 @@ def new_picks(b, sent):
     # fixed-payout apps only: Dabble's and ParlayPlay's per-pick prices aren't verified yet (see pickem_board)
     cand = b[b.app.isin(PB.FLAT_APPS)]
     ok = PB.v2(cand)
-    ok = ok[ok.sharp_p >= R.THRESH]
+    ok = ok[(ok.sharp_p >= R.THRESH) & (ok.move != "")]
     if len(sent):
         seen = set(map(tuple, sent[SAME].astype(str).to_numpy()))
         ok = ok[[tuple(map(str, k)) not in seen for k in ok[SAME].to_numpy()]]
@@ -76,7 +79,9 @@ def message(r):
     title = f"{side} {r.line:g} {PB.STAT_WORD[r.stat]} - {r.player}"
     where = getattr(r, "app_list", PB.APP_NAME.get(r.app, r.app))
     price = "" if pd.isna(getattr(r, "app_p", float("nan"))) else f" (app's price {r.app_p:.0%})"
-    body = (f"{where} · {r.sharp_p:.0%} to hit{price} · {r.game}, tips {tip}\n"
+    at = pd.Timestamp(r.moved_at).tz_convert(PT).strftime("%-I:%M %p") if pd.notna(r.moved_at) else "just now"
+    body = (f"Sharp books moved {r.move} at {at}; {where} still at {r.line:g}\n"
+            f"{r.sharp_p:.0%} to hit{price} · {r.game}, tips {tip}\n"
             f"Sharp books: {r.sharp_lines}\n"
             + ("Heads up: unders have lost more than they've won so far (v3 tests overs only).\n"
                if r.side == "under" else "")
@@ -95,7 +100,7 @@ def check(day):
     rows = []
     for r in todo.itertuples(index=False):
         if send(*message(r)):
-            rows.append({**{k: getattr(r, k) for k in KEY}, "sharp_p": r.sharp_p,
+            rows.append({**{k: getattr(r, k) for k in KEY}, "sharp_p": r.sharp_p, "move": r.move,
                          "sent_at": datetime.now(timezone.utc)})
     if rows:
         save(pd.concat([sent, pd.DataFrame(rows)], ignore_index=True), f)

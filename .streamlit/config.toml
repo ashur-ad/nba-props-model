@@ -1,0 +1,14 @@
+# Court-side light theme: cool gym-floor gray, navy ink, maple accent. app.py adds the scoreboard plate.
+[theme]
+base = "light"
+primaryColor = "#B8651B"
+backgroundColor = "#F3F5F8"
+secondaryBackgroundColor = "#E6EBF1"
+textColor = "#142033"
+linkColor = "#B8651B"
+borderColor = "#D6DDE6"
+showWidgetBorder = true
+baseRadius = "6px"
+font = "Public Sans:https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&display=swap"
+headingFont = "Barlow Condensed:https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&display=swap"
+codeFont = "IBM Plex Mono:https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap"

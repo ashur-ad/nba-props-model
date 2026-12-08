@@ -25,7 +25,7 @@ PY = str(ROOT / ".venv" / "bin" / "python")
 STAT_NAME = {"PTS": "Points", "REB": "Rebounds", "AST": "Assists"}
 PT = ZoneInfo("America/Los_Angeles")
 
-st.set_page_config(page_title="NBA props model", page_icon="🏀", layout="wide")
+st.set_page_config(page_title="Props desk", page_icon="🏀", layout="wide")
 
 # Public demo mode: no local forecast log (e.g. Streamlit Cloud) or NBA_PROPS_DEMO=1
 import os  # noqa: E402
@@ -69,7 +69,103 @@ def load_dists(day):
     return pd.read_parquet(p) if p.exists() else pd.DataFrame()
 
 
-st.title("🏀 NBA props model")
+from html import escape  # noqa: E402
+
+# Tokens: paper #F3F5F8 · panel #FFFFFF · rule #D6DDE6 · ink #142033 · muted #5B6B80 · maple #B8651B
+#         over #1E7A4C · under #B23A2A. Display Barlow Condensed, body Public Sans, numbers IBM Plex Mono.
+# Signature: the scoreboard plate, the only dark element on the page, for the one pick that matters most.
+st.html("""<style>
+:root{--ink:#142033;--muted:#5B6B80;--rule:#D6DDE6;--panel:#FFFFFF;--maple:#B8651B;--over:#1E7A4C;--under:#B23A2A;
+--disp:'Barlow Condensed',sans-serif;--mono:'IBM Plex Mono',monospace}
+h1,h2,h3,h4{letter-spacing:.01em}
+h4{text-transform:uppercase;font-size:1.05rem!important;letter-spacing:.06em;color:var(--muted)}
+.mast{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:.5rem 1.5rem;
+  border-bottom:2px solid var(--ink);padding-bottom:.4rem;margin-bottom:.2rem}
+.mast b{font-family:var(--disp);font-size:2.1rem;font-weight:700;text-transform:uppercase;letter-spacing:.02em;color:var(--ink)}
+.mast b i{font-style:normal;color:var(--maple)}
+.chips{display:flex;gap:.4rem;flex-wrap:wrap}
+.chip{font-family:var(--mono);font-size:.74rem;color:var(--muted);border:1px solid var(--rule);border-radius:999px;
+  padding:.1rem .6rem;background:var(--panel)}
+.chip.live{color:var(--over);border-color:#BFDCCB}
+.card{background:var(--panel);border:1px solid var(--rule);border-radius:6px;padding:.8rem .95rem;margin-bottom:.75rem;
+  border-left:4px solid var(--rule)}
+.card.over{border-left-color:var(--over)} .card.under{border-left-color:var(--under)}
+.card .who{font-weight:700;font-size:1rem;color:var(--ink)}
+.card .meta{font-size:.78rem;color:var(--muted);margin-top:.05rem}
+.card .pick{display:flex;align-items:baseline;gap:.55rem;margin:.55rem 0 .35rem}
+.side{font-family:var(--disp);font-weight:700;font-size:.85rem;letter-spacing:.08em;padding:.05rem .45rem;border-radius:3px;color:#fff}
+.side.over{background:var(--over)} .side.under{background:var(--under)}
+.card .line{font-family:var(--disp);font-size:1.45rem;font-weight:600;color:var(--ink)}
+.card .row{display:flex;justify-content:space-between;align-items:baseline;font-size:.82rem;color:var(--muted)}
+.num{font-family:var(--mono);font-weight:500;color:var(--ink)}
+.big{font-family:var(--mono);font-size:1.25rem;font-weight:500;color:var(--ink)}
+.flag{display:inline-block;font-family:var(--mono);font-size:.72rem;color:var(--maple);border:1px solid #E7C9AC;
+  background:#FBF3EA;border-radius:3px;padding:0 .4rem;margin-top:.4rem}
+.plate{background:var(--ink);color:#E6EBF1;border-radius:8px;padding:1rem 1.25rem;display:grid;
+  grid-template-columns:auto 1fr;gap:.2rem 1.4rem;align-items:center;margin:.3rem 0 .9rem;
+  box-shadow:inset 0 0 0 1px #24324D}
+.plate .pct{font-family:var(--disp);font-size:4.2rem;line-height:.9;font-weight:700;color:#F2B45C;
+  font-variant-numeric:tabular-nums;grid-row:span 2;text-shadow:0 0 18px rgba(242,180,92,.25)}
+.plate .pct small{display:block;font-family:var(--mono);font-size:.68rem;font-weight:400;color:#8FA0B8;
+  letter-spacing:.06em;text-transform:uppercase;text-shadow:none;margin-top:.35rem}
+.plate .what{font-family:var(--disp);font-size:1.75rem;line-height:1.1;font-weight:600;color:#fff;text-transform:uppercase;letter-spacing:.02em}
+.plate .ctx{font-family:var(--mono);font-size:.78rem;color:#8FA0B8}
+.plate .ctx em{font-style:normal;color:#F2B45C}
+.tbl{width:100%;border-collapse:collapse;font-size:.86rem;background:var(--panel);border:1px solid var(--rule);border-radius:6px}
+.tbl th{font-family:var(--disp);text-transform:uppercase;letter-spacing:.06em;font-weight:600;color:var(--muted);
+  text-align:left;padding:.45rem .7rem;border-bottom:1px solid var(--rule);font-size:.82rem}
+.tbl td{padding:.45rem .7rem;border-bottom:1px solid #EDF1F5;color:var(--ink)}
+.tbl tr:last-child td{border-bottom:0}
+.tbl td.r,.tbl th.r{text-align:right}
+.tbl tr.done td{color:var(--muted)}
+.bar{position:relative;height:6px;background:#EDF1F5;border-radius:3px;min-width:90px}
+.bar span{position:absolute;inset:0 auto 0 0;background:var(--ink);border-radius:3px}
+.bar i{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--maple)}
+.note{font-size:.8rem;color:var(--muted);margin:.35rem 0 0}
+@media (max-width:640px){.plate{grid-template-columns:1fr}.plate .pct{grid-row:auto;font-size:3.4rem}.mast b{font-size:1.7rem}}
+</style>""")
+
+
+def mast(chips):
+    st.html('<div class="mast"><b>Props <i>desk</i></b><div class="chips">'
+            + "".join(f'<span class="chip{" live" if live else ""}">{escape(t)}</span>' for t, live in chips)
+            + "</div></div>")
+
+
+def card(who, meta, side, line, rows, flag="", foot=""):
+    """One prop as a card. side: 'over'/'under'; rows: [(label, value)] shown as label … value lines."""
+    word = {"over": "MORE", "under": "LESS"}.get(side, side.upper())
+    body = "".join(f'<div class="row"><span>{escape(a)}</span><span class="num">{escape(b)}</span></div>'
+                   for a, b in rows)
+    st.html(f'<div class="card {side}"><div class="who">{escape(who)}</div><div class="meta">{escape(meta)}</div>'
+            f'<div class="pick"><span class="side {side}">{word}</span><span class="line">{escape(line)}</span></div>'
+            f'{body}{f"<div class=meta>{escape(foot)}</div>" if foot else ""}'
+            f'{f"<span class=flag>{escape(flag)}</span>" if flag else ""}</div>')
+
+
+def wilson(k, n, z=1.645):
+    """90% interval for a hit rate."""
+    if not n:
+        return np.nan, np.nan
+    p = k / n
+    c = (p + z * z / (2 * n)) / (1 + z * z / n)
+    h = z * np.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return c - h, c + h
+
+
+def record_table(rows, need, first="Arm"):
+    """rows: [(label, hits, graded)]. A bar per arm with the break-even marked."""
+    out = []
+    for label, k, n in rows:
+        lo, hi = wilson(k, n)
+        rate = k / n if n else np.nan
+        bar = (f'<div class="bar"><span style="width:{rate:.0%}"></span><i style="left:{need:.1%}"></i></div>'
+               if n else "")
+        out.append(f"<tr><td>{escape(label)}</td><td class=r>{k} of {n}</td>"
+                   f"<td class=r>{'–' if not n else f'{rate:.0%}'}</td>"
+                   f"<td class=r>{'–' if not n else f'{lo:.0%}–{hi:.0%}'}</td><td>{bar}</td></tr>")
+    st.html(f'<table class="tbl"><tr><th>{first}</th><th class=r>Hits</th><th class=r>Rate</th>'
+            f'<th class=r>Likely range</th><th>vs {need:.1%} needed</th></tr>{"".join(out)}</table>')
 
 
 @st.fragment(run_every="2m")
@@ -84,8 +180,9 @@ def _watch_for_new_forecasts():
 _watch_for_new_forecasts()
 
 s = status()
-st.caption(f"Last forecast {s.get('last_run_et', 'never')} ET · updates automatically about an hour before each game · "
-           f"{s.get('credits_remaining', '?')} odds credits left")
+mast([(f"forecast {s.get('last_run_et', 'never')} ET", False),
+      (f"{s.get('credits_remaining', '?')} odds credits", False),
+      ("paper tracking only · not legal to play in CA", False)])
 
 BOOKS = {"draftkings": "DraftKings", "fanduel": "FanDuel", "betmgm": "BetMGM", "williamhill_us": "Caesars",
          "betrivers": "BetRivers", "bovada": "Bovada", "betonlineag": "BetOnline", "espnbet": "ESPN BET",
@@ -145,23 +242,26 @@ def _pct(x):
 
 
 def board_card(r, col):
-    with st.container(border=True):
-        st.markdown(f"**{r.player}**  \n:gray[{r.game} · {r.tip_label} · {PB.APP_NAME[r.app]}]")
-        st.markdown(f"{':green-badge[MORE]' if r.side == 'over' else ':orange-badge[LESS]'} "
-                    f"**{r.line:g} {PB.STAT_WORD[r.stat]}**")
-        st.markdown(f"Chance it hits **{getattr(r, col):.0%}**  \n"
-                    f":gray[Sharp books {_pct(r.sharp_p)} · your model {_pct(r.model_p)}]")
-        st.caption(("Same line at the sharp books" if r.how == "exact"
-                    else f"Sharp books are {r.shift:g} pt off this line, so it's shifted with the model")
-                   + f" · {r.books} book{'s' if r.books != 1 else ''}")
+    src = "same line at the sharp books" if r.how == "exact" else f"shifted {r.shift:g} pt with the model"
+    card(r.player, f"{r.game} · {r.tip_label} · {PB.APP_NAME[r.app]}", r.side,
+         f"{r.line:g} {PB.STAT_WORD[r.stat]}",
+         [("Chance it hits", f"{getattr(r, col):.0%}"),
+          ("Sharp books · model", f"{_pct(r.sharp_p)} · {_pct(r.model_p)}")],
+         foot=f"{r.books} sharp book{'s' if r.books != 1 else ''}, {src}", flag=f"sharp move {r.move}, app hasn't followed" if r.move else "")
+
+
+def plate(r, col, app_name):
+    move = (f"Sharp books moved <em>{escape(r.move)}</em> · {escape(app_name)} still at {r.line:g}" if r.move
+            else f"No recent sharp move · the line just sits off the sharp books")
+    st.html(f'<div class="plate"><div class="pct">{getattr(r, col):.0%}<small>chance it hits</small></div>'
+            f'<div class="what">{escape(r.player)} · {"More" if r.side == "over" else "Less"} {r.line:g} '
+            f'{escape(PB.STAT_WORD[r.stat])}</div>'
+            f'<div class="ctx">{escape(app_name)} · {escape(r.game)} · {escape(r.tip_label)}<br>{move}</div></div>')
 
 
 with tab_picks:
     _now = datetime.now(ET)
     b, updated, note = _board(f"{_now:%H}:{_now.minute // 5}")  # cache key changes every 5 min
-    st.caption("Research tool, not a picks service. These probabilities come from the sharp sportsbooks' odds "
-               "with their cut removed. Whether they actually beat the apps is what the lag study is testing. "
-               "Fixed-payout pick'em isn't offered in California.")
     if b.empty:
         st.info(f"No app lines for games that haven't started yet ({note}). Lines get tracked from 3 hours "
                 "before each tip, so check back in the afternoon.")
@@ -169,44 +269,48 @@ with tab_picks:
         b = b.copy()
         b["tip_label"] = b.tip.dt.tz_convert(PT).dt.strftime("%-I:%M %p PT")
         age = (pd.Timestamp.now(tz="UTC") - updated).total_seconds() / 60
-        st.caption(f"Lines updated {age:.0f} min ago ({note}) · {b.event_id.nunique()} games · "
-                   f"{len(b)} app lines priced")
+        n_moves = int((b.move != "").sum())
+        st.html('<div class="chips">'
+                f'<span class="chip{" live" if age < 15 else ""}">lines {age:.0f} min old · {escape(note)}</span>'
+                f'<span class="chip">{b.event_id.nunique()} games · {len(b)} app lines</span>'
+                f'<span class="chip{" live" if n_moves else ""}">{n_moves} lagging a sharp move</span></div>')
 
-        strict = st.toggle("Strict picks (v2)", value=True,
+        t1, t2, t3 = st.columns(3)
+        strict = t1.toggle("Strict picks (v2)", value=True,
                            help="Sharp books only, Pinnacle plus one more must post it, no unders when a rotation "
                                 "teammate is out, no picks on questionable players, blowout checks, at most 2 per "
                                 "game. Combos (pts+reb+ast etc.) need FanDuel + DraftKings instead of Pinnacle "
                                 "and get their own 2 per game. Off = the v1 board: every line, with 7% model "
                                 "blended in.")
-        overs = st.toggle("Overs only (v3 test)", value=False, disabled=not strict,
+        overs = t2.toggle("Overs only (v3 test)", value=False, disabled=not strict,
                           help="v2's rules, overs only. Unders went 15 for 44 in the first 61 graded picks, "
                                "mostly on players whose minutes jumped. Being tested from Dec 7; not proven.")
         col = "sharp_p" if strict else "combo_p"
         pool = (PB.v3(b) if overs else PB.v2(b)) if strict else b
 
         # one ranked list across every app: the single best bet is the top row
+        moves_only = t3.toggle("Only lines lagging a sharp move", value=False,
+                               help="The sharp books changed their line in the last 20 minutes and the app is "
+                                    "still on the old number. This is what the phone alerts send.")
+        if moves_only:
+            pool = pool[pool.move != ""]
         top = pool.sort_values(col, ascending=False).drop_duplicates(["player", "stat"]).head(10)
-        with st.container(border=True):
-            st.markdown("#### Best bets right now, all apps")
-            if top.empty:
-                st.write("Nothing passes the rules right now. Stale lines usually show up within 3 hours of tip "
-                         "and last minutes, so check back closer to game time.")
-            else:
-                r = top.iloc[0]
-                st.markdown(f"**#1: {r.player} {'MORE' if r.side == 'over' else 'LESS'} {r.line:g} "
-                            f"{PB.STAT_WORD[r.stat]}** on {PB.APP_NAME[r.app]} · **{r[col]:.0%}** to hit · "
-                            f":gray[{r.game}, {r.tip_label}]")
-                t = top.assign(pick=[f"{'More' if x.side == 'over' else 'Less'} {x.line:g} {PB.STAT_WORD[x.stat]}"
-                                     for x in top.itertuples()], app=top.app.map(PB.APP_NAME))
-                st.dataframe(t[["player", "pick", "app", col, "game", "tip_label"]], hide_index=True,
-                             use_container_width=True, column_config={
-                                 col: st.column_config.ProgressColumn("Chance it hits", format="percent",
-                                                                      min_value=0.5, max_value=0.7),
-                                 "player": "Player", "pick": "Pick", "app": "App", "game": "Game",
-                                 "tip_label": "Tip"})
-                st.caption("Ranked by the sharp books' fair chance at that app's line. Each pick needs about "
-                           "54–58% to beat the payout. These are paper picks: lines this far off the sharp "
-                           "books get fixed within minutes.")
+        st.markdown("#### Best pick right now, all apps")
+        if top.empty:
+            st.write("Nothing passes the rules right now. Lagging lines show up in the 3 hours before tip and "
+                     "last a few minutes, so check back closer to game time.")
+        else:
+            plate(top.iloc[0], col, PB.APP_NAME[top.iloc[0].app])
+            t = top.assign(pick=[f"{'More' if x.side == 'over' else 'Less'} {x.line:g} {PB.STAT_WORD[x.stat]}"
+                                 for x in top.itertuples()], app=top.app.map(PB.APP_NAME))
+            st.dataframe(t[["player", "pick", "app", col, "move", "game", "tip_label"]], hide_index=True,
+                         use_container_width=True, column_config={
+                             col: st.column_config.ProgressColumn("Chance it hits", format="percent",
+                                                                  min_value=0.5, max_value=0.7),
+                             "player": "Player", "pick": "Pick", "app": "App", "game": "Game",
+                             "move": "Sharp move", "tip_label": "Tip"})
+            st.caption("Ranked by the sharp books' fair chance at the app's line. Each pick needs 54–58% "
+                       "to beat the payout.")
         c1, c2 = st.columns([2, 1])
         entry = c1.selectbox("Entry type", list(PB.ENTRIES), index=1,
                              help="Payouts are what each app lists for an all-or-nothing entry. Check the app: "
@@ -232,9 +336,9 @@ with tab_picks:
                           help="Only true if the probabilities are right. Picks come from different games so they "
                                "don't rise and fall together.")
 
-        f1, f2, f3 = st.columns([1, 1, 1])
+        f1, f3 = st.columns([1, 1], vertical_alignment="bottom")
         which = f1.selectbox("App", ["All apps", *PB.APP_NAME.values()])
-        stat_f = f2.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists", "Threes", "Combos"],
+        stat_f = st.segmented_control("Stat", ["All", "Points", "Rebounds", "Assists", "Threes", "Combos"],
                                       default="All")
         exact = f3.toggle("Only lines a sharp book also posts", value=False,
                           help="Skips the estimated ones, which lean on the model")
@@ -277,23 +381,22 @@ with tab_picks:
                 "model_p": st.column_config.NumberColumn("Model", format="%.3f"),
                 "sharp_lines": "Sharp books' lines", "tip_label": "Tip"})
 
-    with st.container(border=True):
-        st.markdown("#### Paper track record")
-        st.caption("Picks get graded the morning after, once box scores are in (`src/lag_study.py`). "
-                   "Tiny samples swing a lot: it takes a few thousand picks to tell 55% from 53.6%.")
-        for label, name, since in [("v3 overs only, since it started Dec 7", "picks_v3.parquet", "2026-12-07"),
-                                   ("Combo arm (PRA, P+R, P+A, R+A)", "picks_combo.parquet", None),
-                                   ("v2, since it started Dec 4", "picks_v2.parquet", "2026-12-04"),
-                                   ("v2 rules replayed on earlier days too", "picks_v2.parquet", None),
-                                   ("v1 (every stale line)", "picks.parquet", None)]:
-            rec = _paper_record(name)
-            g = rec.dropna(subset=["hit"]) if rec is not None else pd.DataFrame(columns=["hit", "day"])
-            if since:
-                g = g[g.day >= since]
-            a, b2, c = st.columns(3)
-            a.metric(label, f"{len(g):,} graded")
-            b2.metric("Hit rate", f"{g.hit.mean():.1%}" if len(g) else "–")
-            c.metric("Needed (Underdog 3-pick)", "53.6%")
+    st.markdown("#### Paper track record")
+    rows = []
+    for label, name, since in [("v3 overs only (from Dec 7)", "picks_v3.parquet", "2026-12-07"),
+                               ("Combo arm (PRA, P+R, P+A, R+A)", "picks_combo.parquet", None),
+                               ("v2 (from Dec 4)", "picks_v2.parquet", "2026-12-04"),
+                               ("v1, every stale line", "picks.parquet", None)]:
+        rec = _paper_record(name)
+        g = rec.dropna(subset=["hit"]) if rec is not None else pd.DataFrame(columns=["hit", "day"])
+        if since:
+            g = g[g.day >= since]
+        rows.append((label, int(g.hit.sum()), len(g)))
+    record_table(rows, 0.536)
+    st.html('<p class="note">Graded the morning after by <code>src/lag_study.py</code>. "Likely range" is a 90% '
+            "interval: an arm only shows an edge once the whole range sits right of the maple line (53.6%, "
+            "Underdog 3-pick). The sharp books price these picks at about 57%, yet v1 has hit 41%: the moments "
+            "an app looks stale are mostly moments it was right.</p>")
 
 
 # ------------------------------------------------------------------ simple view
@@ -309,23 +412,37 @@ def tip_pt(hhmm):
 
 
 def pick_card(r):
-    side = "OVER" if r.gap > 0 else "UNDER"
-    price, book = (r.best_over, r.best_over_book) if side == "OVER" else (r.best_under, r.best_under_book)
-    with st.container(border=True):
-        st.markdown(f"**{r.PLAYER}**  \n:gray[{r.game} · {r.tip_label}]")
-        st.markdown(f"{':green-badge[OVER]' if side == 'OVER' else ':orange-badge[UNDER]'} "
-                    f"**{r.line:g} {WORD[r.STAT]}**")
-        mp = r.model_p_over if side == "OVER" else 1 - r.model_p_over
-        bp = r.market_p_over if side == "OVER" else 1 - r.market_p_over
-        st.markdown(f"Model **{mp:.0%}** · books {bp:.0%}  \n"
-                    f":gray[Expects about {r.median:g} ({int(r.p10)}–{int(r.p90)})]")
-        if pd.notna(price):
-            st.caption(f"Best price {int(price):+d} at {BOOKS.get(book, book)} · $10 wins ${payout(price):.2f}")
+    side = "over" if r.gap > 0 else "under"
+    price, book = (r.best_over, r.best_over_book) if side == "over" else (r.best_under, r.best_under_book)
+    mp = r.model_p_over if side == "over" else 1 - r.model_p_over
+    bp = r.market_p_over if side == "over" else 1 - r.market_p_over
+    rows = [("Model · books", f"{mp:.0%} · {bp:.0%}"),
+            ("Expects", f"{r.median:g} ({int(r.p10)}–{int(r.p90)})")]
+    if pd.notna(price):
+        rows.append((f"Best price, {BOOKS.get(book, book)}", f"{int(price):+d}"))
+    card(r.PLAYER, f"{r.game} · {r.tip_label}", side, f"{r.line:g} {WORD[r.STAT]}", rows)
+
+
+def todays_leans(lined, now):
+    """Today's top 10 leans by the rule the grader uses (settle.py): the latest forecast with a line for each
+    prop, ranked by |model − books|. It fills in as each game's lines arrive, about an hour before tip."""
+    t = lined.assign(absgap=lined.gap.abs()).sort_values("absgap", ascending=False).head(10)
+    body = []
+    for r in t.itertuples():
+        side = "over" if r.gap > 0 else "under"
+        mp = r.model_p_over if side == "over" else 1 - r.model_p_over
+        bp = r.market_p_over if side == "over" else 1 - r.market_p_over
+        body.append(f'<tr class="{"done" if r.started else ""}"><td>{"started" if r.started else escape(r.tip_label)}</td>'
+                    f"<td><b>{escape(r.PLAYER)}</b></td>"
+                    f'<td><span class="side {side}">{"OVER" if side == "over" else "UNDER"}</span> '
+                    f"{r.line:g} {WORD[r.STAT]}</td><td class=r>{mp:.0%}</td><td class=r>{bp:.0%}</td>"
+                    f"<td class=r>{escape(r.game)}</td></tr>")
+    st.html('<table class="tbl"><tr><th>Tip</th><th>Player</th><th>Lean</th><th class=r>Model</th>'
+            f'<th class=r>Books</th><th class=r>Game</th></tr>{"".join(body)}</table>')
+    return len(t)
 
 
 with tab_simple:
-    st.caption("Not a picks service: when the model disagreed with the books in testing, it was right about 51.5% "
-               "of the time, and you need about 52.4% to break even. Details in *How to read this*.")
     if latest_today.empty:
         st.info("Nothing for today yet. The early look at the whole slate runs each morning around 6 AM ET.")
     else:
@@ -336,6 +453,26 @@ with tab_simple:
         b["tip"], b["tip_label"] = tips.str[0], tips.str[1]
         b["started"] = b.tip <= now
         lined = b[b.line.notna()]
+
+        st.markdown("#### Today's top 10 leans")
+        if SETTLED.exists():
+            _d = pd.read_csv(SETTLED).dropna(subset=["model_right"]).assign(absgap=lambda x: x.gap.abs())
+            _t = _d.sort_values("absgap", ascending=False).groupby(_d.generated_at_et.str[:10]).head(10)
+            _b = _d[_d.absgap >= 0.10]
+            record_table([("Each day's top 10", int(_t.model_right.sum()), len(_t)),
+                          ("Model 10+ points off the books", int(_b.model_right.sum()), len(_b)),
+                          ("Every lean", int(_d.model_right.sum()), len(_d))], 0.524, first="Model leans so far")
+            st.html('<p class="note">These are the model\'s disagreements with the books, not bets. Every row of '
+                    "this table is within a coin flip, and bigger disagreements haven't been more accurate. "
+                    "A good night (6 of 10) and a bad one (2 of 10) are both normal at 50%.</p>")
+        if lined.empty:
+            st.info("No leans yet: lines come in about an hour before each tip.")
+        else:
+            todays_leans(lined, now)
+            left = b[~b.started].game.nunique()
+            st.caption(f"Graded exactly as shown once the night is over. {left} game(s) still to get lines or tip, "
+                       "so later games can push earlier leans off the list." if left else
+                       "All of tonight's games have lines: this is the final list that gets graded.")
 
         # ---- check a bet: any player, any line
         with st.container(border=True):
@@ -390,13 +527,7 @@ with tab_simple:
             v = v[v.STAT == {"Points": "PTS", "Rebounds": "REB", "Assists": "AST"}[stat]]
         v = v.assign(absgap=v.gap.abs()).sort_values("absgap", ascending=False)
 
-        st.subheader("Biggest model-vs-books disagreements")
-        if SETTLED.exists():
-            _d = pd.read_csv(SETTLED).dropna(subset=["model_right"]).assign(absgap=lambda x: x.gap.abs())
-            _t = _d.sort_values("absgap", ascending=False).groupby(_d.generated_at_et.str[:10]).head(10)
-            st.warning(f"These are your model's leans, not bets. The sportsbooks have been right more often: each "
-                       f"day's top 10 leans have gone {int(_t.model_right.sum())} of {len(_t)} "
-                       f"({_t.model_right.mean():.0%}). For picks, use the Best picks tonight tab.")
+        st.markdown("#### Upcoming leans by game")
         if v.empty:
             nxt = upcoming[~upcoming.game.isin(lined.game)]
             st.info("No lines yet for the games coming up. "
@@ -432,16 +563,17 @@ with tab_simple:
         y = d[d.generated_at_et.str.startswith(last)].assign(absgap=lambda x: x.gap.abs())
         y = y.sort_values("absgap", ascending=False).head(10)
         right = int(y.model_right.sum())
-        st.subheader(f"How the top 10 leans did on {datetime.strptime(last, '%Y-%m-%d'):%b %-d}: {right} of {len(y)} right")
+        st.markdown(f"#### {datetime.strptime(last, '%Y-%m-%d'):%b %-d} top 10 leans: {right} of {len(y)} right")
         rows = []
         for r in y.itertuples():
-            side = "Over" if r.gap > 0 else "Under"
+            side = "over" if r.gap > 0 else "under"
             miss = abs(r.actual - r.line)
-            rows.append({"": "✅" if r.model_right else "❌", "Player": r.PLAYER,
-                         "Lean": f"{side} {r.line:g} {WORD[r.STAT]}", "Actual": int(r.actual),
-                         "Note": "" if r.model_right else ("just missed" if miss <= 1 else "")})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
-        st.caption("One night is mostly luck. The long-run numbers are in the Track record tab.")
+            note = "" if r.model_right else ("just missed" if miss <= 1 else "")
+            rows.append(f"<tr><td>{'✓' if r.model_right else '✗'}</td><td><b>{escape(r.PLAYER)}</b></td>"
+                        f'<td><span class="side {side}">{side.upper()}</span> {r.line:g} {WORD[r.STAT]}</td>'
+                        f"<td class=r>{int(r.actual)}</td><td>{note}</td></tr>")
+        st.html('<table class="tbl"><tr><th></th><th>Player</th><th>Lean</th><th class=r>Actual</th><th></th></tr>'
+                + "".join(rows) + "</table>")
 
 # ------------------------------------------------------------------ tonight
 with tab_tonight:

@@ -8,6 +8,8 @@ For each app line on a game that hasn't started:
   why       reasons the line fails the v2 rules (src/pick_rules.py); empty means it passes.
             v2 uses sharp_p alone and keeps at most 2 picks per game. Combo lines (PRA, PR, PA, RA)
             follow the combo arm's rules and get their own 2 per game.
+  move      "old → new" when the sharp consensus line moved in the last MOVE_WINDOW_MIN minutes toward
+            this side and the app is still on the old number (a real lag); empty for ordinary lines.
 Then it builds the best entry for a chosen payout: the top picks from different games.
 
 Used by the dashboard (app.py). Data comes from src/line_logger.py, either running on this
@@ -33,6 +35,9 @@ MODEL_W = 0.07   # blend weight on the model, from the market backtest (reports/
 # break-even is the edge. Dabble and ParlayPlay instead price each pick, so a pick only has an edge when
 # the sharp books' chance beats the app's own price (app_p, which includes its cut).
 FLAT_APPS = {"prizepicks", "underdog", "pick6"}
+# A "sharp move": the sharp books' consensus line changed within this many minutes and the app line is still
+# on the old side. Apps follow in a median 3 minutes (lag report), so older gaps aren't lag any more.
+MOVE_WINDOW_MIN = 20
 APP_NAME = {"prizepicks": "PrizePicks", "underdog": "Underdog", "pick6": "DraftKings Pick6",
             "dabble_us_dfs": "Dabble", "parlayplay": "ParlayPlay"}
 STAT_WORD = {"PTS": "points", "REB": "rebounds", "AST": "assists", "FG3M": "threes",
@@ -67,20 +72,45 @@ def refresh(max_age_min=5):
         return f"couldn't pull cloud data ({type(exc).__name__})"
 
 
-def latest_state():
-    """Last known line per (game, book, stat, player) for games that haven't started."""
+def _changes():
     files = sorted(OUT.glob("changes_*.parquet"))[-2:]
     if not files:
-        return pd.DataFrame(), None
+        return pd.DataFrame()
     ch = pd.concat([pd.read_parquet(f) for f in files], ignore_index=True)
     ch["commence"] = pd.to_datetime(ch.commence, utc=True)
-    ch = ch[ch.commence > datetime.now(timezone.utc)]
+    ch["polled_at"] = pd.to_datetime(ch.polled_at, utc=True)
+    return ch[ch.commence > datetime.now(timezone.utc)]
+
+
+def latest_state(ch=None):
+    """Last known line per (game, book, stat, player) for games that haven't started."""
+    ch = _changes() if ch is None else ch
     if ch.empty:
         return ch, None
     last = ch.sort_values("polled_at").groupby(["event_id", "book", "stat", "player"]).tail(1)
     last = last[last.line.notna()].copy()
     last["day"] = last.commence.dt.tz_convert(ET).dt.strftime("%Y-%m-%d")
-    return last, pd.to_datetime(ch.polled_at, utc=True).max()
+    return last, ch.polled_at.max()
+
+
+def sharp_moves(ch, now, window_min=MOVE_WINDOW_MIN):
+    """Props whose sharp consensus line (median over the sharp books) changed in the last window_min minutes.
+    Returns {(event_id, stat, player): (old_line, new_line, moved_at)}."""
+    sh = ch[ch.book.isin(SHARP)].sort_values("polled_at")
+    if sh.empty:
+        return {}
+    keys = ["event_id", "book", "stat", "player"]
+    cut = now - pd.Timedelta(minutes=window_min)
+
+    def cons(rows):
+        last = rows.groupby(keys).tail(1)
+        return last[last.line.notna()].groupby(["event_id", "stat", "player"]).line.median()
+
+    then, nw = cons(sh[sh.polled_at <= cut]), cons(sh)
+    both = pd.concat([then.rename("old"), nw.rename("new")], axis=1).dropna()
+    both = both[both.old != both.new]
+    recent = sh[sh.polled_at > cut].groupby(["event_id", "stat", "player"]).polled_at.max()
+    return {k: (r.old, r.new, recent.get(k, now)) for k, r in both.iterrows()}
 
 
 def _logit(p):
@@ -92,13 +122,15 @@ def board(ctx=None):
     """ctx: a pick_rules.Context (slow to build, so callers can reuse one)."""
     ctx = ctx or R.Context()
     now = datetime.now(timezone.utc)
-    last, updated = latest_state()
+    ch = _changes()
+    last, updated = latest_state(ch)
     if last.empty:
         return pd.DataFrame(), updated
     sh = last[last.book.isin(SHARP) & last.over.notna() & last.under.notna()].copy()
     sh["p"] = power_devig(implied(sh.over), implied(sh.under))
     sh_idx = sh.set_index(["event_id", "stat", "player"]).sort_index()
     pmfs = model_pmfs()
+    moves = sharp_moves(ch, pd.Timestamp(now))
     rows = []
     for r in last[last.book.isin(BOARD_APPS)].itertuples(index=False):
         k = (r.event_id, r.stat, r.player)
@@ -123,7 +155,12 @@ def board(ctx=None):
                 why.append("the app shows no price for this side")
             elif flip(p) <= app_p:
                 why.append(f"the app's price ({app_p:.0%}) already covers it")
-        rows.append(dict(app=r.book, app_p=app_p, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
+        mv = moves.get(k)
+        # the app is still on the old number, and the move points at our side
+        lagging = mv is not None and ((mv[1] > mv[0] and side == "over" and r.line <= mv[0]) or
+                                      (mv[1] < mv[0] and side == "under" and r.line >= mv[0]))
+        move = f"{mv[0]:g} → {mv[1]:g}" if lagging else ""
+        rows.append(dict(app=r.book, move=move, moved_at=mv[2] if lagging else pd.NaT, app_p=app_p, event_id=r.event_id, game=f"{r.away} @ {r.home}", tip=r.commence,
                          player=r.player.title(), stat=r.stat, line=r.line, side=side,
                          sharp_p=flip(p), model_p=flip(mp) if not np.isnan(mp) else np.nan, combo_p=flip(combo),
                          how=how, shift=shift, books=int(sharp.book.nunique()), why="; ".join(why),
